@@ -1,0 +1,290 @@
+{
+  "total_commands": 1647,
+  "commands": {
+    "hash": 110,
+    "img": 171,
+    "loud": 61,
+    "createchannels": 46,
+    "fullbait": 211,
+    "help": 79,
+    "2db": 12,
+    "mp3bait": 43,
+    "redeem": 73,
+    "genkey": 6,
+    "download": 97,
+    "compress": 53,
+    "stats": 11,
+    "32mono": 116,
+    "convert": 79,
+    "loudv2": 78,
+    "hex": 30,
+    "rape": 7,
+    "status": 1,
+    "intro": 16,
+    "nobass": 22,
+    "cancel": 11,
+    "createpreset": 38,
+    "preset": 51,
+    "presets": 21,
+    "presetdelete": 2,
+    "embed": 70,
+    "nuke": 9,
+    "stereobait": 87,
+    "fullbaitallowed": 4,
+    "revoke": 2,
+    "fullbaitdisable": 1,
+    "whois": 2,
+    "leaderboard": 1,
+    "feed": 1,
+    "profile": 2,
+    "badges": 1,
+    "follow": 2,
+    "setbio": 1,
+    "achievements": 1,
+    "challenge": 15,
+    "apply": 3
+  },
+  "users": {
+    "1425197398816329778": {
+      "username": "kingofcucks13",
+      "commands": 135,
+      "last_command": "2026-03-08T22:06:07.230071"
+    },
+    "1208836383733710952": {
+      "username": "ghostmanewashere",
+      "commands": 171,
+      "last_command": "2026-03-10T10:41:09.491077"
+    },
+    "1110764678558265404": {
+      "username": "sac.mp3",
+      "commands": 99,
+      "last_command": "2026-03-28T23:30:46.893944"
+    },
+    "1053600471278956615": {
+      "username": "32tracks",
+      "commands": 163,
+      "last_command": "2026-03-25T04:46:37.234607"
+    },
+    "787860220030222336": {
+      "username": "kaiori",
+      "commands": 7,
+      "last_command": "2026-02-15T14:09:31.727066"
+    },
+    "794619423616532561": {
+      "username": "ftsf",
+      "commands": 54,
+      "last_command": "2026-03-24T20:28:13.323121"
+    },
+    "1423665222870241422": {
+      "username": "builderg1rl",
+      "commands": 484,
+      "last_command": "2026-03-28T23:37:04.309490"
+    },
+    "1249721512265781358": {
+      "username": "6w9w",
+      "commands": 76,
+      "last_command": "2026-02-27T07:14:48.207861"
+    },
+    "1054673293917036544": {
+      "username": "timeizzmoneyho",
+      "commands": 3,
+      "last_command": "2026-02-12T09:51:31.006245"
+    },
+    "384172491750244353": {
+      "username": "p5gj",
+      "commands": 35,
+      "last_command": "2026-03-21T04:15:57.262209"
+    },
+    "785259144189181972": {
+      "username": "jewlymon",
+      "commands": 45,
+      "last_command": "2026-03-26T19:53:10.705610"
+    },
+    "747934443389321327": {
+      "username": "wx1q",
+      "commands": 35,
+      "last_command": "2026-03-05T08:57:55.213013"
+    },
+    "810511574682697758": {
+      "username": "mintiess",
+      "commands": 29,
+      "last_command": "2026-03-17T04:23:38.343242"
+    },
+    "1392892548032368803": {
+      "username": "n6y5",
+      "commands": 63,
+      "last_command": "2026-03-28T22:40:27.775280"
+    },
+    "841183412291239937": {
+      "username": "jewel.xxet",
+      "commands": 44,
+      "last_command": "2026-03-22T05:58:42.072583"
+    },
+    "711567807929647167": {
+      "username": "jsbv11",
+      "commands": 4,
+      "last_command": "2026-02-28T15:10:27.255049"
+    },
+    "1475839298413793442": {
+      "username": "falsemedia",
+      "commands": 36,
+      "last_command": "2026-03-28T21:20:52.524370"
+    },
+    "984056387879440384": {
+      "username": "drinkarizona.com",
+      "commands": 5,
+      "last_command": "2026-03-08T02:08:59.784305"
+    },
+    "1299725266905595974": {
+      "username": "0_d886",
+      "commands": 29,
+      "last_command": "2026-03-25T08:51:55.345314"
+    },
+    "1375888788802375821": {
+      "username": "egorkarecords.",
+      "commands": 10,
+      "last_command": "2026-03-11T16:00:38.161018"
+    },
+    "1163916829731848283": {
+      "username": "iwanttoflylikeaduck",
+      "commands": 2,
+      "last_command": "2026-03-18T10:04:47.016526"
+    },
+    "1167107361148784745": {
+      "username": "4ubk",
+      "commands": 11,
+      "last_command": "2026-03-06T05:51:52.853164"
+    },
+    "1377869379709960302": {
+      "username": "sar_ww",
+      "commands": 1,
+      "last_command": "2026-03-06T16:14:31.719444"
+    },
+    "763054943216074773": {
+      "username": "znxu.",
+      "commands": 2,
+      "last_command": "2026-03-06T18:39:38.550813"
+    },
+    "1185412456915419207": {
+      "username": "sinnsinnsinnsinn",
+      "commands": 1,
+      "last_command": "2026-03-06T18:49:05.419391"
+    },
+    "715535326126538782": {
+      "username": "zoy1x",
+      "commands": 1,
+      "last_command": "2026-03-07T00:57:12.520615"
+    },
+    "1001984075625668741": {
+      "username": "_bizarra_",
+      "commands": 1,
+      "last_command": "2026-03-07T02:44:02.677575"
+    },
+    "1008399981721440287": {
+      "username": "q6vk",
+      "commands": 1,
+      "last_command": "2026-03-07T05:10:45.020708"
+    },
+    "1399459210076492046": {
+      "username": "corpsebash",
+      "commands": 15,
+      "last_command": "2026-03-08T03:32:41.442916"
+    },
+    "1106905452119339068": {
+      "username": "urlocaldawg",
+      "commands": 33,
+      "last_command": "2026-03-09T09:08:06.571740"
+    },
+    "1242863146859888642": {
+      "username": "pharokms",
+      "commands": 1,
+      "last_command": "2026-03-07T23:32:40.657474"
+    },
+    "1454568165551116393": {
+      "username": "v8bh",
+      "commands": 2,
+      "last_command": "2026-03-08T03:45:07.548157"
+    },
+    "1467374744364908707": {
+      "username": "5fckk",
+      "commands": 9,
+      "last_command": "2026-03-19T10:24:00.964293"
+    },
+    "1445222510030487664": {
+      "username": "umcara0690",
+      "commands": 1,
+      "last_command": "2026-03-08T05:04:33.379862"
+    },
+    "1312043063224438849": {
+      "username": "oxga",
+      "commands": 3,
+      "last_command": "2026-03-08T21:14:54.336286"
+    },
+    "1436762768962486283": {
+      "username": ".pheds",
+      "commands": 1,
+      "last_command": "2026-03-08T21:11:56.980446"
+    },
+    "1416255704880254998": {
+      "username": "txbyyyy",
+      "commands": 1,
+      "last_command": "2026-03-08T23:10:08.322396"
+    },
+    "901434030363402260": {
+      "username": "pcbv",
+      "commands": 1,
+      "last_command": "2026-03-09T05:16:14.636591"
+    },
+    "1434309303275098175": {
+      "username": "kv2j",
+      "commands": 1,
+      "last_command": "2026-03-09T14:06:10.112069"
+    },
+    "1475031009362706512": {
+      "username": "aloneintheclub",
+      "commands": 13,
+      "last_command": "2026-03-26T19:32:59.398440"
+    },
+    "1133373703841914900": {
+      "username": "robloxrevival",
+      "commands": 9,
+      "last_command": "2026-03-17T04:26:58.353912"
+    },
+    "1465429205486403790": {
+      "username": "khqh",
+      "commands": 1,
+      "last_command": "2026-03-17T19:00:17.055014"
+    },
+    "1072553660405526558": {
+      "username": "7amc",
+      "commands": 3,
+      "last_command": "2026-03-17T23:38:56.796977"
+    },
+    "1355866861459210361": {
+      "username": "todesfahne",
+      "commands": 5,
+      "last_command": "2026-03-18T12:58:34.338096"
+    },
+    "1259937309252517939": {
+      "username": "noonehere9282",
+      "commands": 1,
+      "last_command": "2026-03-26T22:12:05.387473"
+    }
+  },
+  "errors": {
+    "mp3bait": 3,
+    "rape": 2,
+    "download": 3,
+    "fullbait": 8,
+    "img": 1,
+    "createpreset": 2,
+    "loud": 2,
+    "32mono": 5,
+    "stats": 2,
+    "revoke": 1,
+    "2db": 1,
+    "intro": 2,
+    "stereobait": 1,
+    "convert": 1
+  }
+}
