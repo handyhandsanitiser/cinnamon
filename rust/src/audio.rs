@@ -4,7 +4,23 @@ use tokio::process::Command;
 use url::Url;
 
 pub const LIMIT: u64 = 10 * 1024 * 1024;
-pub const FORMATS: &[&str] = &["wav", "mp3", "ogg", "m4a", "flac", "opus", "aac"];
+pub const FORMATS: &[&str] = &["wav", "mp3", "ogg", "m4a", "flac", "opus", "aac", "wma"];
+pub fn format_name(value: &str) -> Option<&'static str> {
+    FORMATS
+        .iter()
+        .copied()
+        .find(|s| s.eq_ignore_ascii_case(value.trim().trim_start_matches('.')))
+}
+pub fn source_format(url: &str) -> &'static str {
+    Url::parse(url)
+        .ok()
+        .and_then(|u| {
+            u.path()
+                .rsplit_once('.')
+                .and_then(|(_, ext)| format_name(ext))
+        })
+        .unwrap_or("mp3")
+}
 pub fn preset<'a>(steps: &[&'a str]) -> Result<(&'a str, usize)> {
     let (format, n) = match steps {
         [effects @ .., "convert", fmt] if FORMATS.contains(fmt) => (*fmt, effects.len()),
@@ -174,18 +190,48 @@ pub async fn render(
     out: &Path,
 ) -> Result<()> {
     let ext = out.extension().and_then(|s| s.to_str()).unwrap_or("");
-    ensure!(matches!(
-        ext,
-        "wav" | "mp3" | "ogg" | "m4a" | "flac" | "opus" | "aac"
-    ));
+    ensure!(FORMATS.contains(&ext));
     ensure!(effects.len() <= 10);
     let mut stage = None;
     let mut src = src.to_path_buf();
-    let mut filters = vec!["aresample=44100".to_string()];
+    let mut filters = vec!["anull".to_string()];
     for effect in effects {
         let filter = match *effect {
             "compress" => continue,
-            "nobass" => "highpass=f=300:p=1,volume=4dB",
+            "nobass" | "2db" => {
+                let dir = tempfile::tempdir()?;
+                let path = dir.path().join("filtered.wav");
+                let mut decode = Command::new("ffmpeg");
+                decode.args(["-nostdin", "-v", "error"]);
+                input(&mut decode, &src)?;
+                const LIMIT: u64 = 128 * 1024 * 1024;
+                run(decode
+                    .args([
+                        "-map",
+                        "0:a:0",
+                        "-af",
+                        &filters.join(","),
+                        "-c:a",
+                        "pcm_s16le",
+                        "-fs",
+                        &(LIMIT + 1).to_string(),
+                    ])
+                    .arg(&path))
+                .await?;
+                ensure!(path.metadata()?.len() <= LIMIT, "Track exceeds PCM limit");
+                let wav = tokio::fs::read(&path).await?;
+                let normalize = *effect == "2db";
+                let lossy = matches!(ext, "mp3" | "ogg");
+                let wav = tokio::task::spawn_blocking(move || {
+                    crate::dsp::high_pass(wav, normalize, lossy)
+                })
+                .await??;
+                tokio::fs::write(&path, wav).await?;
+                src = path;
+                stage = Some(dir);
+                filters.truncate(1);
+                continue;
+            }
             "loud" => "aformat=channel_layouts=stereo,volume=300dB,asoftclip=type=hard",
             "loudv2" => {
                 let dir = tempfile::tempdir()?;
@@ -195,34 +241,6 @@ pub async fn render(
                 continue;
             }
             "normalize" => "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=44100",
-            "2db" => {
-                filters.push("highpass=f=10:p=1".into());
-                let mut probe = Command::new("ffmpeg");
-                probe.args(["-nostdin", "-hide_banner"]);
-                input(&mut probe, &src)?;
-                let log = run(probe.args([
-                    "-vn",
-                    "-af",
-                    &format!("{},volumedetect", filters.join(",")),
-                    "-f",
-                    "null",
-                    "-",
-                ]))
-                .await?;
-                let peak: f32 = log
-                    .split("max_volume: ")
-                    .nth(1)
-                    .and_then(|s| s.split_whitespace().next())
-                    .ok_or_else(|| anyhow::anyhow!("missing peak"))?
-                    .parse()?;
-                let target = if matches!(ext, "mp3" | "ogg") {
-                    -2.5
-                } else {
-                    -2.0
-                };
-                filters.push(format!("volume={}dB", target - peak));
-                continue;
-            }
             _ => bail!("unknown effect"),
         };
         filters.push(filter.into());
@@ -258,4 +276,16 @@ pub async fn render(
     run(c.args(["-map_metadata", "-1"]).arg(out)).await?;
     drop(stage);
     Ok(())
+}
+
+#[test]
+fn supported_names() {
+    assert_eq!(format_name(".WAV"), Some("wav"));
+    assert_eq!(format_name("WMA"), Some("wma"));
+    assert_eq!(
+        source_format("https://example.org/song.FLAC?x=.wav"),
+        "flac"
+    );
+    assert_eq!(source_format("https://example.org/no-format"), "mp3");
+    assert_eq!(format_name("../wav"), None);
 }

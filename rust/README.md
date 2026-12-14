@@ -36,7 +36,7 @@ Set these environment variables in the process that launches the bot. The execut
 
 Run `cargo run --locked` from a private writable directory containing the project, or run the built executable from a dedicated data directory. Only run one instance per directory. Protect and back up state.json. It contains keys, application answers, presets, user IDs and aggregate counts. It starts fresh unless you explicitly run the importer. In-progress applications and jobs expire on restart.
 
-* Use !help to see commands. Send !convert ogg with an attachment or a Discord attachment URL. For !intro attach the main track first and the intro second. !download accepts YouTube and SoundCloud links.
+* Use !help to see commands. Send !convert with an attachment or a Discord attachment URL. It defaults to Ogg and supports WAV, MP3, FLAC, M4A, AAC, WMA and Opus. Simple effects preserve recognized formats. Compression produces MP3 except for Ogg and M4A inputs. The 2db and nobass stages use 16-bit audio with a 128 MiB intermediate limit. For !intro attach the main track first and the intro second. !download accepts YouTube and SoundCloud links.
 * !createpreset voice nobass 2db compress saves a private chain. Send !preset voice with an attachment. Use !presets and !presetdelete voice to manage it.
 * Send !apply and answer the four questions in DMs. Owners review in DMs using !listapps, !showapp 1 and !decideapp 1 accept or !decideapp 1 reject.
 * Owners can DM !genkey 3, !postkeys (up to 40 unused keys), !whois USER_ID and !revoke USER_ID. Members DM !redeem KEY. Role changes and local writes are separate operations. Check Discord roles after a disk error.

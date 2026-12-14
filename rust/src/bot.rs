@@ -20,7 +20,7 @@ pub struct Bot {
 }
 const HELP:&str="**Cinnamon** · https://github.com/1012020/cinnamon
 Attach audio or supply a Discord attachment URL.
-!convert mp3|wav|ogg|m4a|flac|opus|aac · !intro (main then intro) · !createchannels 1–32
+!convert [ogg|mp3|wav|m4a|flac|opus|aac|wma] · !intro (main then intro) · !createchannels 1–32
 !2db · !nobass · !normalize · !compress · !loud · !loudv2
 Warning — loud and loudv2 intentionally clip the signal. Lower playback volume first.
 !download <YouTube or SoundCloud URL> · !cancel
@@ -424,14 +424,20 @@ impl Bot {
         let mut ext = "mp3";
         let mut channels = None;
         let mut chain = vec![];
-        if matches!(cmd, "convert" | "createchannels" | "preset") {
+        if cmd == "convert" {
+            let arg = args
+                .iter()
+                .position(|s| !s.starts_with("https://"))
+                .map(|pos| args.remove(pos))
+                .unwrap_or("ogg");
+            ext = audio::format_name(arg).context("Unsupported format")?;
+        } else if matches!(cmd, "createchannels" | "preset") {
             let pos = args
                 .iter()
                 .position(|s| !s.starts_with("https://"))
                 .context("missing parameter")?;
             let arg = args.remove(pos);
             match cmd {
-                "convert" => ext = arg,
                 "createchannels" => {
                     channels = Some(arg.parse()?);
                     ext = "ogg"
@@ -467,6 +473,12 @@ impl Bot {
             .chain(args.iter().copied())
             .collect();
         ensure!(urls.len() == if cmd == "intro" { 2 } else { 1 });
+        if cmd == "intro" || audio::EFFECTS.contains(&cmd) {
+            ext = audio::source_format(urls[0]);
+            if cmd == "compress" && !matches!(ext, "ogg" | "m4a") {
+                ext = "mp3";
+            }
+        }
         let src = audio::fetch(dir.path(), 0, urls[0], cmd == "download").await?;
         let intro = if cmd == "intro" {
             Some(audio::fetch(dir.path(), 1, urls[1], false).await?)

@@ -27,6 +27,7 @@ fn audio_outputs() {
         ("norm.flac", vec!["normalize"], "codec_name=flac"),
         ("v2.m4a", vec!["loudv2"], "codec_name=aac"),
         ("clip.wav", vec!["loud"], "channels=2"),
+        ("converted.wma", vec![], "codec_name=wmav2"),
     ] {
         let result = Command::new(BIN)
             .current_dir(dir)
@@ -100,4 +101,88 @@ fn dashboard_auth() {
     let _ = child.kill();
     let _ = child.wait();
     result.unwrap();
+}
+
+// Reference PCM captured from Cinnamon 60d3f50 with pydub 0.25.1.
+// Compare the decoded samples, because RIFF metadata varies by encoder.
+#[test]
+fn python_reference_pcm() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for (rate, ch, expected) in [
+        (
+            44100,
+            1,
+            [
+                0x5f873090ed60686fu64,
+                0x97d999d7190ec158,
+                0x8c7e38617b17cf27,
+                0xaa373d931cdc566d,
+            ],
+        ),
+        (
+            48000,
+            2,
+            [
+                0x45ed43c5b5eb064e,
+                0x79bb557820f8e2a3,
+                0x162e3e5adc718ae3,
+                0xe9aeb1ff563cf2a3,
+            ],
+        ),
+    ] {
+        let raw: Vec<u8> = (0..rate / 10)
+            .flat_map(|i| {
+                (0..ch).flat_map(move |j| {
+                    (((i * 719 + j * 11111) % 60001 - 30000) as i16).to_le_bytes()
+                })
+            })
+            .collect();
+        std::fs::write(dir.join("input.raw"), raw).unwrap();
+        assert!(
+            Command::new("ffmpeg")
+                .current_dir(dir)
+                .args([
+                    "-v",
+                    "error",
+                    "-y",
+                    "-f",
+                    "s16le",
+                    "-ar",
+                    &rate.to_string(),
+                    "-ac",
+                    &ch.to_string(),
+                    "-i",
+                    "input.raw",
+                    "input.wav"
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+        for (effect, reference) in ["2db", "nobass", "convert", "loud"]
+            .into_iter()
+            .zip(expected)
+        {
+            let name = format!("{rate}-{effect}.wav");
+            let mut cmd = Command::new(BIN);
+            cmd.current_dir(dir).args(["render", "input.wav", &name]);
+            if effect != "convert" {
+                cmd.arg(effect);
+            }
+            assert!(cmd.output().unwrap().status.success());
+            let decoded = Command::new("ffmpeg")
+                .current_dir(dir)
+                .args(["-v", "error", "-i", &name, "-f", "s16le", "-"])
+                .output()
+                .unwrap();
+            assert!(decoded.status.success());
+            let channels = if effect == "loud" { 2 } else { ch };
+            assert_eq!(decoded.stdout.len(), (rate / 10 * channels * 2) as usize);
+            let hash = decoded.stdout.iter().fold(14695981039346656037u64, |h, b| {
+                (h ^ u64::from(*b)).wrapping_mul(1099511628211)
+            });
+            assert_eq!(hash, reference, "{rate} {effect}");
+        }
+    }
 }
