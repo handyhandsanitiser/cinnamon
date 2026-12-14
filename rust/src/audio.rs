@@ -21,16 +21,112 @@ pub fn source_format(url: &str) -> &'static str {
         })
         .unwrap_or("mp3")
 }
-pub fn preset<'a>(steps: &[&'a str]) -> Result<(&'a str, usize)> {
-    let (format, n) = match steps {
-        [effects @ .., "convert", fmt] if FORMATS.contains(fmt) => (*fmt, effects.len()),
-        _ => ("mp3", steps.len()),
-    };
-    ensure!(
-        !steps.is_empty() && n <= 10 && steps[..n].iter().all(|s| EFFECTS.contains(s)),
-        "Invalid preset"
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    format: &'static str,
+    effect: Option<&'static str>,
+    channels: Option<u8>,
+}
+
+pub fn preset(tokens: &[&str], source: &str) -> Result<Vec<Step>> {
+    let mut format = format_name(source).unwrap_or("mp3");
+    let mut tokens = tokens.iter().flat_map(|s| s.split_whitespace()).peekable();
+    let mut stages = Vec::new();
+    while let Some(token) = tokens.next() {
+        let mut step = Step {
+            format,
+            effect: None,
+            channels: None,
+        };
+        if token.eq_ignore_ascii_case("convert") {
+            if let Some(next) = tokens.peek().and_then(|s| format_name(s)) {
+                format = next;
+                tokens.next();
+            }
+        } else if let Some(named) = format_name(token) {
+            format = named;
+            if tokens.peek().is_some() {
+                continue;
+            }
+        } else if token.eq_ignore_ascii_case("createchannels") {
+            let n = tokens
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("Channel count required"))?
+                .parse::<u8>()?;
+            ensure!((1..=32).contains(&n));
+            step.channels = Some(n);
+            format = "ogg";
+        } else {
+            let effect = EFFECTS
+                .iter()
+                .copied()
+                .find(|s| s.eq_ignore_ascii_case(token))
+                .ok_or_else(|| anyhow::anyhow!("Unknown preset effect"))?;
+            if effect == "compress" && !matches!(format, "ogg" | "m4a") {
+                format = "mp3";
+            }
+            step.effect = Some(effect);
+        }
+        step.format = format;
+        stages.push(step);
+        ensure!(stages.len() <= 10, "Too many preset steps");
+    }
+    ensure!(!stages.is_empty(), "Empty preset");
+    Ok(stages)
+}
+
+pub async fn run_preset(dir: &Path, src: &Path, stages: &[Step]) -> Result<PathBuf> {
+    ensure!(!stages.is_empty());
+    let mut input_path = src.to_path_buf();
+    for (i, step) in stages.iter().enumerate() {
+        let name = if i + 1 == stages.len() {
+            "cinnamon".into()
+        } else {
+            format!("step-{i}")
+        };
+        let output = dir.join(format!("{name}.{}", step.format));
+        render(
+            &input_path,
+            None,
+            step.effect.as_slice(),
+            step.channels,
+            &output,
+        )
+        .await?;
+        input_path = output;
+    }
+    Ok(input_path)
+}
+
+#[test]
+fn preset_order_and_formats() {
+    let plan = preset(
+        &[
+            "WAV",
+            "NoBass",
+            "compress",
+            "convert",
+            "FLAC",
+            "createchannels 4",
+        ],
+        "ogg",
+    )
+    .unwrap();
+    assert_eq!(
+        plan.iter().map(|s| s.format).collect::<Vec<_>>(),
+        ["wav", "mp3", "flac", "ogg"]
     );
-    Ok((format, n))
+    assert_eq!(plan[3].channels, Some(4));
+    assert_eq!(preset(&["2db"], "m4a").unwrap()[0].format, "m4a");
+    for token in [
+        "createchannels 0",
+        "createchannels 33",
+        "createchannels",
+        "invalid",
+        "",
+    ] {
+        assert!(preset(&[token], "wav").is_err());
+    }
 }
 pub const EFFECTS: &[&str] = &["nobass", "loud", "loudv2", "2db", "normalize", "compress"];
 
@@ -155,6 +251,28 @@ async fn loud_v2(src: &Path, filters: &[String], dir: &Path) -> Result<PathBuf> 
     Ok(output)
 }
 
+async fn decode_pcm(src: &Path, filters: &[String], path: &Path) -> Result<Vec<u8>> {
+    let mut decode = Command::new("ffmpeg");
+    decode.args(["-nostdin", "-v", "error"]);
+    input(&mut decode, src)?;
+    const LIMIT: u64 = 128 * 1024 * 1024;
+    run(decode
+        .args([
+            "-map",
+            "0:a:0",
+            "-af",
+            &filters.join(","),
+            "-c:a",
+            "pcm_s16le",
+            "-fs",
+            &(LIMIT + 1).to_string(),
+        ])
+        .arg(path))
+    .await?;
+    ensure!(path.metadata()?.len() <= LIMIT, "Track exceeds PCM limit");
+    Ok(tokio::fs::read(path).await?)
+}
+
 pub async fn render(
     src: &Path,
     intro: Option<&Path>,
@@ -174,25 +292,7 @@ pub async fn render(
             "nobass" | "2db" => {
                 let dir = tempfile::tempdir()?;
                 let path = dir.path().join("filtered.wav");
-                let mut decode = Command::new("ffmpeg");
-                decode.args(["-nostdin", "-v", "error"]);
-                input(&mut decode, &src)?;
-                const LIMIT: u64 = 128 * 1024 * 1024;
-                run(decode
-                    .args([
-                        "-map",
-                        "0:a:0",
-                        "-af",
-                        &filters.join(","),
-                        "-c:a",
-                        "pcm_s16le",
-                        "-fs",
-                        &(LIMIT + 1).to_string(),
-                    ])
-                    .arg(&path))
-                .await?;
-                ensure!(path.metadata()?.len() <= LIMIT, "Track exceeds PCM limit");
-                let wav = tokio::fs::read(&path).await?;
+                let wav = decode_pcm(&src, &filters, &path).await?;
                 let normalize = *effect == "2db";
                 let lossy = matches!(ext, "mp3" | "ogg");
                 let wav = tokio::task::spawn_blocking(move || {
@@ -220,24 +320,51 @@ pub async fn render(
     }
     if let Some(n) = channels {
         ensure!((1..=32).contains(&n) && matches!(ext, "ogg" | "wav"));
-        let map = (0..n)
-            .map(|i| format!("c{i}=c0"))
-            .collect::<Vec<_>>()
-            .join("|");
-        filters.push(format!("aformat=channel_layouts=mono,pan={n}C|{map}"));
     }
     let mut c = Command::new("ffmpeg");
     c.args(["-nostdin", "-v", "error", "-n"]);
-    input(&mut c, &src)?;
-    if let Some(p) = intro {
-        input(&mut c, p)?;
-        let fmt = "aresample=44100,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS";
+    let raw_dir;
+    if channels.is_some() || intro.is_some() || effects.contains(&"compress") {
+        raw_dir = tempfile::tempdir()?;
+        let tmp = raw_dir.path();
+        let main = decode_pcm(&src, &filters, &tmp.join("main.wav")).await?;
+        let prefix = if let Some(p) = intro {
+            Some(decode_pcm(p, &["anull".into()], &tmp.join("intro.wav")).await?)
+        } else {
+            None
+        };
+        let (pcm, rate, ch) = tokio::task::spawn_blocking(move || {
+            if channels.is_some() {
+                crate::dsp::downmix(main)
+            } else {
+                crate::dsp::sync_pcm(main, prefix)
+            }
+        })
+        .await??;
+        let raw = tmp.join("joined.pcm");
+        tokio::fs::write(&raw, pcm).await?;
         c.args([
-            "-filter_complex",
-            &format!("[1:a:0]{fmt}[a];[0:a:0]{fmt}[b];[a][b]concat=n=2:v=0:a=1"),
-            "-vn",
-        ]);
+            "-f",
+            "s16le",
+            "-ar",
+            &rate.to_string(),
+            "-ac",
+            &ch.to_string(),
+            "-i",
+        ])
+        .arg(raw);
+        if let Some(n) = channels {
+            let map = (0..n)
+                .map(|i| format!("c{i}=c0"))
+                .collect::<Vec<_>>()
+                .join("|");
+            c.args(["-af", &format!("pan={n}C|{map}")]);
+        }
+        if ch > 2 && ext == "mp3" {
+            c.args(["-ac", "2"]);
+        }
     } else {
+        input(&mut c, &src)?;
         c.args(["-map", "0:a:0", "-af", &filters.join(",")]);
     }
     if ext == "ogg" {
@@ -261,4 +388,37 @@ fn supported_names() {
     );
     assert_eq!(source_format("https://example.org/no-format"), "mp3");
     assert_eq!(format_name("../wav"), None);
+}
+#[tokio::test]
+async fn render_preset_in_order() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("track.wav");
+    run(Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=sample_rate=48000:duration=0.25",
+        ])
+        .arg(&src))
+    .await?;
+    let stages = preset(&["nobass", "compress", "convert", "flac"], "wav")?;
+    let output = run_preset(tmp.path(), &src, &stages).await?;
+    assert!(tmp.path().join("step-0.wav").is_file());
+    assert!(tmp.path().join("step-1.mp3").is_file());
+    let probe = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_name,sample_rate",
+        ])
+        .arg(output)
+        .output()
+        .await?;
+    let text = String::from_utf8(probe.stdout)?;
+    assert!(text.contains("codec_name=flac") && text.contains("sample_rate=44100"));
+    Ok(())
 }

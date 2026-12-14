@@ -12,6 +12,10 @@ use tokio::sync::oneshot;
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct Data {
     #[serde(default)]
+    pub errors: Map<String, u64>,
+    #[serde(default)]
+    pub history: Vec<(i64, String)>,
+    #[serde(default)]
     pub key_info: Map<String, KeyInfo>,
     #[serde(default)]
     pub profiles: Map<u64, Profile>,
@@ -99,26 +103,9 @@ impl Data {
             .elapsed()
             .unwrap_or_default()
             .as_secs();
+        self.history.push((now as i64, name.to_owned()));
         self.logs.push_front((now, user, name.into()));
         self.logs.truncate(200);
-    }
-    pub fn stats(&self, period: &str) -> Result<Map<String, u64>> {
-        let days = match period {
-            "day" | "today" => 1,
-            "week" => 7,
-            "month" => 30,
-            "all" | "" => return Ok(self.counts.clone()),
-            _ => anyhow::bail!("Use day, week, month or all"),
-        };
-        let today = time::OffsetDateTime::now_utc().date();
-        let start = (today - time::Duration::days(days - 1)).to_string();
-        let mut totals = Map::new();
-        for (_, counts) in self.daily.range(start..=today.to_string()) {
-            for (cmd, n) in counts {
-                *totals.entry(cmd.clone()).or_default() += n;
-            }
-        }
-        Ok(totals)
     }
 }
 #[derive(Default)]
@@ -126,7 +113,7 @@ pub struct State {
     file: std::path::PathBuf,
     pub shard: Option<serenity::all::ShardMessenger>,
     pub data: Data,
-    pub drafts: Map<u64, Vec<String>>,
+    pub drafts: Map<u64, crate::bot::Draft>,
     pub jobs: Map<u64, oneshot::Sender<()>>,
 }
 pub type Shared = Arc<Mutex<State>>;
@@ -140,7 +127,18 @@ impl State {
             ..Self::default()
         };
         if s.file.try_exists()? {
-            s.data = serde_json::from_reader(std::fs::File::open(&s.file)?)?;
+            let raw: serde_json::Value = serde_json::from_reader(std::fs::File::open(&s.file)?)?;
+            let legacy = raw.get("history").is_none();
+            s.data = serde_json::from_value(raw)?;
+            if legacy {
+                s.data.history = s
+                    .data
+                    .logs
+                    .iter()
+                    .rev()
+                    .map(|(t, _, cmd)| (*t as i64, cmd.clone()))
+                    .collect();
+            }
         }
         Ok(Arc::new(Mutex::new(s)))
     }
@@ -252,6 +250,7 @@ pub fn dashboard(state: Shared, token: String, reviewer: Option<Reviewer>) -> Re
                     "unused_keys":d.keys.values().filter(|v|v.is_none()).count()
                     }),
                     "/api/commands" => json!(d.counts),
+                    "/api/errors" => json!(d.errors),
                     "/api/daily" => json!(d.daily),
                     "/api/users" => json!(d.users),
                     "/api/logs" => json!(

@@ -143,9 +143,11 @@ pub async fn execute(state: &Shared, reviewer: Option<&Reviewer>, r: Request) ->
                     d.logs.clear()
                 } else {
                     d.counts.clear();
+                    d.errors.clear();
                     d.users.clear();
                     d.profiles.clear();
                     d.daily.clear();
+                    d.history.clear();
                 }
                 Ok(())
             })?;

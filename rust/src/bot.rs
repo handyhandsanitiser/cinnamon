@@ -44,7 +44,7 @@ Attach audio or supply a Discord attachment URL.
 Warning — loud and loudv2 intentionally clip the signal. Lower playback volume first.
 !download <YouTube or SoundCloud URL> · !cancel
 !createpreset <name> <effects...> · !presets · !preset <name> · !presetdelete <name>
-!apply · !redeem <key> (DM only) · !stats [day|week|month|all] · !status
+!apply · !redeem <key> (DM only) · !stats [hour|day|week|month|all|graph] · !status
 Add --external to allow public file hosting for oversized outputs.
 Owner commands in DMs — !listapps · !showapp <id> · !decideapp <id> accept|reject · !genkey [count] · !postkeys · !whois <user ID> · !revoke <user ID>";
 const QUESTIONS: [&str; 5] = [
@@ -54,6 +54,65 @@ const QUESTIONS: [&str; 5] = [
     "Who invited you and why?",
     "What is Cinnamon?",
 ];
+
+const TIMEOUTS: [u64; 5] = [120, 300, 120, 180, 180];
+pub struct Draft {
+    token: uuid::Uuid,
+    responses: Vec<String>,
+    deadline: tokio::time::Instant,
+}
+impl Draft {
+    fn new() -> Self {
+        Self {
+            token: uuid::Uuid::new_v4(),
+            responses: vec![],
+            deadline: tokio::time::Instant::now() + Duration::from_secs(TIMEOUTS[0]),
+        }
+    }
+}
+
+fn help(query: &str) -> String {
+    let name = query.trim_start_matches('!').to_ascii_lowercase();
+    let detail = match name.as_str() {
+        "" | "help" | "commands" | "cmds" => return HELP.into(),
+        "convert" => {
+            "Attach a file and use !convert [format]. Defaults to Ogg. Also accepts MP3, WAV, FLAC, M4A, Opus, AAC or WMA."
+        }
+        "intro" => {
+            "Attach the main track first and the intro second. The intro plays first. Both tracks use the higher sample rate."
+        }
+        "download" => "Use !download with a YouTube or SoundCloud link to get an MP3.",
+        "createchannels" => {
+            "Use !createchannels 8 to mix the input to mono and duplicate it into 8 Vorbis channels. Range 1 to 32."
+        }
+        "2db" => {
+            "Remove frequencies below 10 Hz and set the peak to -2 dB with extra headroom for MP3 and Ogg."
+        }
+        "nobass" => "Apply a 300 Hz high-pass filter and boost the result by 4 dB.",
+        "normalize" => "Normalize integrated loudness to -16 LUFS.",
+        "compress" => "Use a 44.1 kHz sample rate and target 96 kbps. Output is MP3, Ogg or M4A.",
+        "loud" | "loudv2" => {
+            "Lower your volume first. Both effects intentionally clip. Loudv2 also applies vocal filtering, compression and saturation."
+        }
+        "preset" | "createpreset" | "presets" | "presetdelete" => {
+            "Save a private chain with !createpreset voice nobass 2db convert ogg. Run !preset voice with an attachment. Use !presets to list or !presetdelete voice to remove it."
+        }
+        "stats" => {
+            "Choose hour, day, week, month or all. Use !stats graph for the last 24 hourly buckets in UTC."
+        }
+        "apply" => {
+            "Check your DMs and answer yes within two minutes. You have five minutes for the first question. Only one submission is allowed."
+        }
+        "cancel" => "Stop your current audio job or application draft.",
+        "status" => "Check active jobs and provider response times.",
+        "redeem" => "DM !redeem followed by your single-use key. Keep keys private.",
+        "genkey" | "postkeys" | "revoke" | "whois" | "listapps" | "showapp" | "decideapp" => {
+            return HELP.lines().last().unwrap_or_default().into();
+        }
+        _ => return suggest(&name),
+    };
+    format!("**!{name}**\n{detail}")
+}
 
 fn suggest(query: &str) -> String {
     let mut best = (3, "");
@@ -116,6 +175,20 @@ impl EventHandler for Bot {
         let text = match result {
             Ok(s) => s,
             Err(e) => {
+                if let Some(cmd) = m
+                    .content
+                    .strip_prefix('!')
+                    .and_then(|s| s.split_whitespace().next())
+                    .map(str::to_ascii_lowercase)
+                {
+                    let mut state = self.state.lock().unwrap();
+                    if state.data.counts.contains_key(&cmd) {
+                        let _ = state.update(|d| {
+                            *d.errors.entry(cmd).or_default() += 1;
+                            Ok(())
+                        });
+                    }
+                }
                 eprintln!("Command failed: {e}");
                 "Command failed. Check !help, your inputs and bot permissions.".into()
             }
@@ -127,19 +200,37 @@ impl EventHandler for Bot {
 }
 impl Bot {
     fn answer(&self, user: u64, username: &str, text: &str) -> Result<String> {
-        let mut state = self.state.lock().unwrap();
+        Self::advance(&mut self.state.lock().unwrap(), user, username, Some(text))
+    }
+    fn advance(
+        state: &mut State,
+        user: u64,
+        username: &str,
+        answer: Option<&str>,
+    ) -> Result<String> {
         let Some(draft) = state.drafts.get_mut(&user) else {
             return Ok(String::new());
         };
-        if draft.is_empty() && !text.eq_ignore_ascii_case("yes") {
-            return Ok(QUESTIONS[0].into());
+        let step = draft.responses.len();
+        if answer.is_none() && step < 2 {
+            state.drafts.remove(&user);
+            return Ok("Timed out. Run !apply again when ready.".into());
         }
+        let text = answer.unwrap_or("<no response>");
+        if (step == 0 && !text.eq_ignore_ascii_case("yes")) || (step == 1 && text.is_empty()) {
+            state.drafts.remove(&user);
+            return Ok("Application cancelled.".into());
+        }
+        let draft = &mut draft.responses;
         if text.is_empty() || text.chars().count() > 400 {
             return Ok("Use 1–400 characters.".into());
         }
         if draft.len() < 4 {
             draft.push(text.into());
-            return Ok(QUESTIONS[draft.len()].into());
+            let next = draft.len();
+            state.drafts.get_mut(&user).unwrap().deadline =
+                tokio::time::Instant::now() + Duration::from_secs(TIMEOUTS[next]);
+            return Ok(QUESTIONS[next].into());
         }
         let mut answers = draft[1..].to_vec();
         answers.push(text.into());
@@ -159,6 +250,47 @@ impl Bot {
         })?;
         state.drafts.remove(&user);
         Ok("Application submitted.".into())
+    }
+    fn watch_application(&self, c: &Context, m: &Message, token: uuid::Uuid) {
+        let state = self.state.clone();
+        let http = c.http.clone();
+        let user = m.author.clone();
+        let id = user.id.get();
+        tokio::spawn(async move {
+            loop {
+                let deadline = {
+                    let s = state.lock().unwrap();
+                    let Some(d) = s.drafts.get(&id).filter(|d| d.token == token) else {
+                        return;
+                    };
+                    d.deadline
+                };
+                tokio::time::sleep_until(deadline).await;
+                let response = {
+                    let mut s = state.lock().unwrap();
+                    let Some(d) = s.drafts.get(&id).filter(|d| d.token == token) else {
+                        return;
+                    };
+                    if d.deadline != deadline {
+                        continue;
+                    }
+                    match Self::advance(&mut s, id, &user.name, None) {
+                        Ok(text) => text,
+                        Err(_) => {
+                            s.drafts.remove(&id);
+                            "Could not save application. Run !apply again.".into()
+                        }
+                    }
+                };
+                if user.dm(&http, reply(&response)).await.is_err() {
+                    let mut s = state.lock().unwrap();
+                    if s.drafts.get(&id).is_some_and(|d| d.token == token) {
+                        s.drafts.remove(&id);
+                    }
+                    return;
+                }
+            }
+        });
     }
     async fn role(&self, http: &serenity::http::Http, user: u64, add: bool) -> Result<()> {
         let m = serenity::all::GuildId::new(self.guild)
@@ -269,7 +401,7 @@ impl Bot {
             Ok(())
         })?;
         match cmd {
-            "help" | "cmds" | "commands" | "preview" => Ok(HELP.into()),
+            "help" | "cmds" | "commands" | "preview" => Ok(help(first)),
             "cancel" => {
                 let mut s = self.state.lock().unwrap();
                 let stopped = s.jobs.remove(&id).is_some_and(|tx| tx.send(()).is_ok())
@@ -288,9 +420,24 @@ impl Bot {
                     crate::providers::status().await
                 ))
             }
-            "stats" => Ok(serde_json::to_string_pretty(
-                &self.state.lock().unwrap().data.stats(first)?,
-            )?),
+            "stats" => {
+                let period = first.to_ascii_lowercase();
+                let now = time::OffsetDateTime::now_utc().unix_timestamp();
+                let report = self.state.lock().unwrap().data.report(&period, now)?;
+                if period == "graph" {
+                    let png = report.chart()?;
+                    m.channel_id
+                        .send_message(
+                            &c.http,
+                            reply(&report.text)
+                                .add_file(CreateAttachment::bytes(png, "command-velocity.png")),
+                        )
+                        .await?;
+                    Ok(String::new())
+                } else {
+                    Ok(report.text)
+                }
+            }
             "apply" => {
                 if self
                     .state
@@ -303,8 +450,23 @@ impl Bot {
                 {
                     return Ok("Already applied.".into());
                 }
-                m.author.dm(&c.http, reply(QUESTIONS[0])).await?;
-                self.state.lock().unwrap().drafts.insert(id, vec![]);
+                let draft = Draft::new();
+                let token = draft.token;
+                {
+                    let mut s = self.state.lock().unwrap();
+                    if s.drafts.contains_key(&id) {
+                        return Ok("Application in progress. Check your DMs or use !cancel.".into());
+                    }
+                    s.drafts.insert(id, draft);
+                }
+                if m.author.dm(&c.http, reply(QUESTIONS[0])).await.is_err() {
+                    let mut s = self.state.lock().unwrap();
+                    if s.drafts.get(&id).is_some_and(|d| d.token == token) {
+                        s.drafts.remove(&id);
+                    }
+                    return Ok("Please enable DMs and try !apply again.".into());
+                }
+                self.watch_application(c, m, token);
                 Ok(if dm { "" } else { "Check your DMs." }.into())
             }
             "genkey" | "postkeys" => self.state.lock().unwrap().update(|d| {
@@ -457,13 +619,18 @@ impl Bot {
                         && first.len() <= 32
                         && first.chars().all(|c| c.is_alphanumeric() || c == '_')
                 );
+                let name = first.to_lowercase();
+                let existing = p.keys().find(|k| k.to_lowercase() == name).cloned();
                 if cmd == "presetdelete" {
-                    p.remove(first).context("preset")?;
+                    p.remove(&existing.context("preset")?);
                 } else {
-                    audio::preset(&args[1..])?;
+                    audio::preset(&args[1..], "mp3")?;
+                    if let Some(old) = existing {
+                        p.remove(&old);
+                    }
                     p.insert(
-                        first.into(),
-                        args[1..].iter().map(|s| s.to_string()).collect(),
+                        name,
+                        args[1..].iter().map(|s| s.to_ascii_lowercase()).collect(),
                     );
                 }
                 Ok("Saved.".into())
@@ -525,7 +692,13 @@ impl Bot {
                         .data
                         .presets
                         .get(&m.author.id.get())
-                        .and_then(|p| p.get(arg))
+                        .and_then(|p| {
+                            p.get(arg).or_else(|| {
+                                p.iter()
+                                    .find(|(k, _)| k.to_lowercase() == arg.to_lowercase())
+                                    .map(|(_, v)| v)
+                            })
+                        })
                         .cloned()
                         .context("preset")?
                 }
@@ -534,10 +707,6 @@ impl Bot {
             chain.push(cmd.into());
         }
         let steps = chain.iter().map(String::as_str).collect::<Vec<_>>();
-        let mut n = steps.len();
-        if cmd == "preset" {
-            (ext, n) = audio::preset(&steps)?;
-        }
         if !audio::FORMATS.contains(&ext) {
             bail!("format")
         }
@@ -560,8 +729,14 @@ impl Bot {
         } else {
             None
         };
-        let out = dir.path().join(format!("cinnamon.{ext}"));
-        audio::render(&src, intro.as_deref(), &steps[..n], channels, &out).await?;
+        let out = if cmd == "preset" {
+            let stages = audio::preset(&steps, audio::source_format(urls[0]))?;
+            audio::run_preset(dir.path(), &src, &stages).await?
+        } else {
+            let out = dir.path().join(format!("cinnamon.{ext}"));
+            audio::render(&src, intro.as_deref(), &steps, channels, &out).await?;
+            out
+        };
         if out.metadata()?.len() > audio::LIMIT {
             let text = if external {
                 let url = crate::providers::upload(&out).await?;
@@ -618,7 +793,7 @@ mod review_tests {
             role: 4,
         };
         for user in [51, 52] {
-            bot.state.lock().unwrap().drafts.insert(user, vec![]);
+            bot.state.lock().unwrap().drafts.insert(user, Draft::new());
             for answer in ["yes", "one", "two", "three", "four"] {
                 bot.answer(user, "tester", answer)?;
             }
@@ -659,4 +834,28 @@ mod review_tests {
         assert_eq!(apps[1].answers, ["one", "two", "three", "four"]);
         Ok(())
     }
+}
+#[test]
+fn application_timeout_rules() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let state = State::load_in(dir.path())?;
+    let mut s = state.lock().unwrap();
+    s.drafts.insert(7, Draft::new());
+    Bot::advance(&mut s, 7, "test", Some("no"))?;
+    assert!(Bot::advance(&mut s, 7, "test", None)?.is_empty());
+    assert!(s.data.apps.is_empty());
+    s.drafts.insert(7, Draft::new());
+    Bot::advance(&mut s, 7, "test", Some("yes"))?;
+    Bot::advance(&mut s, 7, "test", None)?;
+    assert!(!s.drafts.contains_key(&7));
+    s.drafts.insert(7, Draft::new());
+    for answer in [Some("yes"), Some("reason"), None, None, None] {
+        Bot::advance(&mut s, 7, "test", answer)?;
+    }
+    assert_eq!(s.data.apps.len(), 1);
+    assert_eq!(
+        s.data.apps[0].answers,
+        ["reason", "<no response>", "<no response>", "<no response>"]
+    );
+    Ok(())
 }

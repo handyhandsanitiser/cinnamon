@@ -6,6 +6,7 @@ mod dsp;
 mod migrate;
 mod providers;
 mod state;
+mod stats;
 use anyhow::{Result, ensure};
 use serenity::all::{Client, GatewayIntents};
 use std::{env, path::Path};

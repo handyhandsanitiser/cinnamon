@@ -32,6 +32,8 @@ struct App {
 }
 #[derive(Deserialize)]
 struct Stats {
+    #[serde(default)]
+    errors: BTreeMap<String, u64>,
     commands: BTreeMap<String, u64>,
     users: BTreeMap<u64, User>,
 }
@@ -84,7 +86,7 @@ pub fn import(dir: &Path, dest: &Path) -> Result<()> {
     let presets: BTreeMap<String, Preset> = read(dir, "presets.json")?;
     for (name, p) in presets {
         let steps: Vec<_> = p.steps.iter().map(String::as_str).collect();
-        if audio::preset(&steps).is_err() {
+        if audio::preset(&steps, "mp3").is_err() {
             skipped += 1;
             continue;
         }
@@ -94,6 +96,7 @@ pub fn import(dir: &Path, dest: &Path) -> Result<()> {
             .insert(name, p.steps);
     }
     let stats: Stats = read(dir, "stats.json")?;
+    data.errors = stats.errors;
     data.counts = stats.commands;
     data.profiles = stats
         .users
@@ -107,6 +110,11 @@ pub fn import(dir: &Path, dest: &Path) -> Result<()> {
         .collect();
     let history: Vec<(String, String, u8)> = read(dir, "history.json")?;
     for (command, stamp, _) in history {
+        let fmt = time::format_description::well_known::Iso8601::DEFAULT;
+        let at = time::OffsetDateTime::parse(&stamp, &fmt)
+            .or_else(|_| time::PrimitiveDateTime::parse(&stamp, &fmt).map(|dt| dt.assume_utc()))
+            .context("Invalid history timestamp")?;
+        data.history.push((at.unix_timestamp(), command.clone()));
         let date = stamp.split('T').next().context("Missing date")?;
         let parsed = time::Date::parse(
             date,
@@ -147,7 +155,7 @@ fn migration_preserves_access_and_refuses_overwrite() -> Result<()> {
         ),
         (
             "stats",
-            r#"{"commands":{"convert":4},"users":{"17":{"commands":4,"username":"example"}}}"#,
+            r#"{"errors":{"convert":2},"commands":{"convert":4},"users":{"17":{"commands":4,"username":"example"}}}"#,
         ),
         ("history", r#"[["convert","2026-02-01T10:12:30",10]]"#),
         (
@@ -171,6 +179,8 @@ fn migration_preserves_access_and_refuses_overwrite() -> Result<()> {
     assert_eq!(data.profiles[&17].username.as_deref(), Some("example"));
     assert_eq!(data.key_info["two"].redemption_order, Some(5));
     assert_eq!(data.users[&17], 4);
+    assert_eq!(data.history.len(), 1);
+    assert_eq!(data.errors["convert"], 2);
     assert_eq!(data.daily["2026-02-01"]["convert"], 1);
     assert_eq!(data.presets[&17].len(), 1);
     Ok(())
