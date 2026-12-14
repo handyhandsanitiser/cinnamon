@@ -12,6 +12,10 @@ use tokio::sync::oneshot;
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct Data {
     #[serde(default)]
+    pub key_info: Map<String, KeyInfo>,
+    #[serde(default)]
+    pub profiles: Map<u64, Profile>,
+    #[serde(default)]
     pub daily: Map<String, Map<String, u64>>,
     pub presets: Map<u64, Map<String, Vec<String>>>,
     pub keys: Map<String, Option<u64>>,
@@ -20,8 +24,41 @@ pub struct Data {
     pub users: Map<u64, u64>,
     pub logs: VecDeque<(u64, u64, String)>,
 }
+pub fn timestamp() -> String {
+    let now = time::OffsetDateTime::now_utc();
+    format!(
+        "{}T{:02}:{:02}:{:02}Z",
+        now.date(),
+        now.hour(),
+        now.minute(),
+        now.second()
+    )
+}
+#[derive(Default, Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct KeyInfo {
+    pub created_at: Option<String>,
+    pub redeemed_at: Option<String>,
+    pub redemption_order: Option<u64>,
+}
+#[derive(Default, Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct Profile {
+    pub username: Option<String>,
+    pub last_command: Option<String>,
+}
+#[derive(Default, Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct Review {
+    pub created_at: Option<String>,
+    pub username: Option<String>,
+    pub reviewed_at: Option<String>,
+    pub reviewed_by: Option<String>,
+}
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Application {
+    #[serde(default)]
+    pub review: Review,
     pub user: u64,
     pub answers: Vec<String>,
     pub decision: String,
@@ -34,9 +71,21 @@ impl Data {
         );
         ensure!(self.keys.get(key) == Some(&None), "Invalid or used key.");
         self.keys.insert(key.into(), Some(user));
+        let order = self
+            .key_info
+            .values()
+            .filter_map(|k| k.redemption_order)
+            .max()
+            .unwrap_or(0)
+            .max(self.keys.values().filter(|u| u.is_some()).count() as u64 - 1)
+            .saturating_add(1);
+        let info = self.key_info.entry(key.into()).or_default();
+        info.redemption_order = Some(order);
+        info.redeemed_at = Some(timestamp());
         Ok(())
     }
     pub fn record(&mut self, user: u64, name: &str) {
+        self.profiles.entry(user).or_default().last_command = Some(timestamp());
         let today = time::OffsetDateTime::now_utc().date().to_string();
         *self
             .daily
@@ -74,6 +123,8 @@ impl Data {
 }
 #[derive(Default)]
 pub struct State {
+    file: std::path::PathBuf,
+    pub shard: Option<serenity::all::ShardMessenger>,
     pub data: Data,
     pub drafts: Map<u64, Vec<String>>,
     pub jobs: Map<u64, oneshot::Sender<()>>,
@@ -81,25 +132,35 @@ pub struct State {
 pub type Shared = Arc<Mutex<State>>;
 impl State {
     pub fn load() -> Result<Shared> {
-        let mut s = Self::default();
-        if Path::new("state.json").try_exists()? {
-            s.data = serde_json::from_reader(std::fs::File::open("state.json")?)?;
+        Self::load_in(Path::new("."))
+    }
+    pub fn load_in(dir: &Path) -> Result<Shared> {
+        let mut s = Self {
+            file: dir.join("state.json"),
+            ..Self::default()
+        };
+        if s.file.try_exists()? {
+            s.data = serde_json::from_reader(std::fs::File::open(&s.file)?)?;
         }
         Ok(Arc::new(Mutex::new(s)))
     }
     pub fn update<T>(&mut self, f: impl FnOnce(&mut Data) -> Result<T>) -> Result<T> {
         let mut next = self.data.clone();
         let val = f(&mut next)?;
-        let mut tmp = tempfile::NamedTempFile::new_in(".")?;
+        let mut tmp = tempfile::NamedTempFile::new_in(self.file.parent().unwrap())?;
         serde_json::to_writer(&mut tmp, &next)?;
         tmp.as_file().sync_all()?;
-        tmp.persist("state.json")?;
+        tmp.persist(&self.file)?;
         self.data = next;
         Ok(val)
     }
 }
 
-type Reviewer = (crate::bot::Bot, Arc<serenity::http::Http>);
+pub type Reviewer = (
+    crate::bot::Bot,
+    Arc<serenity::http::Http>,
+    Arc<serenity::all::ShardManager>,
+);
 pub fn dashboard(state: Shared, token: String, reviewer: Option<Reviewer>) -> Result<()> {
     let runtime = tokio::runtime::Handle::current();
     ensure!(
@@ -108,7 +169,7 @@ pub fn dashboard(state: Shared, token: String, reviewer: Option<Reviewer>) -> Re
     );
     let server = Server::http("127.0.0.1:8080").map_err(|e| anyhow::anyhow!("{e}"))?;
     std::thread::spawn(move || {
-        for req in server.incoming_requests() {
+        for mut req in server.incoming_requests() {
             let auth = req.headers().iter().any(|h| {
                 h.field.equiv("Authorization") && h.value.as_str() == format!("Bearer {token}")
             });
@@ -120,13 +181,46 @@ pub fn dashboard(state: Shared, token: String, reviewer: Option<Reviewer>) -> Re
                 )
             } else if !auth {
                 (401, "text/plain", "Unauthorized".into())
+            } else if matches!(req.url(), "/api/control" | "/api/application/decide")
+                && req.method() == &tiny_http::Method::Post
+            {
+                use std::io::Read;
+                let decide = req.url() == "/api/application/decide";
+                let mut buf = Vec::new();
+                let valid =
+                    req.as_reader().take(16385).read_to_end(&mut buf).is_ok() && buf.len() <= 16384;
+                let mut payload = serde_json::from_slice::<crate::admin::Request>(&buf).ok();
+                if !valid || payload.is_none() {
+                    (400, "text/plain", "Invalid request".into())
+                } else {
+                    let mut payload = payload.take().unwrap();
+                    if decide {
+                        payload.action = "decide".into();
+                    }
+                    match runtime.block_on(crate::admin::execute(
+                        &state,
+                        reviewer.as_ref(),
+                        payload,
+                    )) {
+                        Ok(v) => (200, "application/json", v.to_string()),
+                        Err(_) => (
+                            400,
+                            "text/plain",
+                            "Action failed. Check parameters, bot status and role permissions."
+                                .into(),
+                        ),
+                    }
+                }
             } else if let Some(tail) = req.url().strip_prefix("/api/review/") {
                 let pair = tail.split_once('/').and_then(|(id, choice)| {
                     Some((id.parse::<usize>().ok()?.checked_sub(1)?, choice))
                 });
                 match (req.method(), &reviewer, pair) {
-                    (&tiny_http::Method::Post, Some((bot, http)), Some((index, choice))) => {
-                        if runtime.block_on(bot.review(http, index, choice)).is_ok() {
+                    (&tiny_http::Method::Post, Some((bot, http, _)), Some((index, choice))) => {
+                        if runtime
+                            .block_on(bot.review(http, index, choice, "dashboard"))
+                            .is_ok()
+                        {
                             (
                                 200,
                                 "application/json",
@@ -169,10 +263,37 @@ pub fn dashboard(state: Shared, token: String, reviewer: Option<Reviewer>) -> Re
                     "/api/active-tasks" => {
                         json!(s.jobs.keys().map(u64::to_string).collect::<Vec<_>>())
                     }
-                    "/api/applications" => json!(d.apps.iter().enumerate().map(|(i,a)|json!({
- "id":i+1,"user":a.user.to_string(),"decision":a.decision,
- "answers":a.answers,"can_review":reviewer.is_some()&&a.decision=="pending"
- })).collect::<Vec<_>>()),
+                    "/api/control/actions" => {
+                        json!({"actions":crate::admin::actions(reviewer.is_some())})
+                    }
+                    "/api/control/capabilities" => {
+                        json!({"actions":crate::admin::actions(reviewer.is_some()),"connected":s.shard.is_some()})
+                    }
+                    "/api/control/keys" => d.key_list(),
+                    "/api/applications" => json!(
+                        d.apps
+                            .iter()
+                            .enumerate()
+                            .map(|(i, a)| crate::admin::application(i, a, reviewer.is_some()))
+                            .collect::<Vec<_>>()
+                    ),
+                    p if p.starts_with("/api/application/") => {
+                        let app = p[17..]
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|id| id.checked_sub(1))
+                            .and_then(|i| {
+                                d.apps
+                                    .get(i)
+                                    .map(|a| crate::admin::application(i, a, reviewer.is_some()))
+                            });
+                        let Some(app) = app else {
+                            drop(s);
+                            let _ = req.respond(Response::empty(404));
+                            continue;
+                        };
+                        app
+                    }
                     p if p.starts_with("/api/cancel/")
                         && req.method() == &tiny_http::Method::Post =>
                     {

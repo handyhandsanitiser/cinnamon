@@ -1,4 +1,6 @@
 /target
+
 /state.json
 .env
 *.tmp
+/keys-backup-*.json

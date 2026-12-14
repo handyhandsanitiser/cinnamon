@@ -15,7 +15,7 @@ dt{color:#ffd298}dd{margin:0 0 14px;white-space:pre-wrap}nav{margin:22px 0}small
 <a href="https://github.com/1012020/cinnamon">Cinnamon by 1012020</a>
 <script>
 const box=document.querySelector('main'),nav=document.querySelector('nav')
-const labels={stats:'Overview',commands:'Commands',daily:'Daily usage',users:'Users',logs:'Recent activity',applications:'Applications','active-tasks':'Jobs',health:'Health'}
+const labels={stats:'Overview',commands:'Commands',daily:'Daily usage',users:'Users',logs:'Recent activity',applications:'Applications','active-tasks':'Jobs',health:'Health','control/keys':'Keys','control/capabilities':'Controls'}
 let revision=0
 function add(parent,tag,text=''){
  const el=document.createElement(tag)
@@ -34,14 +34,61 @@ function table(headers,rows){
   for(const value of row)add(tr,'td',value)
  }
 }
-async function request(path,method='GET'){
- const res=await fetch('/api/'+path,{method,headers:{Authorization:'Bearer '+document.querySelector('input').value}})
+async function request(path,method='GET',payload){
+ const res=await fetch('/api/'+path,{method,body:JSON.stringify(payload),headers:{'Content-Type':'application/json',Authorization:'Bearer '+document.querySelector('input').value}})
  if(!res.ok)throw Error(await res.text())
  return res.json()
 }
 async function act(path,view,question){
  if(!confirm(question))return
  try{await request(path,'POST');await show(view)}catch(error){box.textContent=error.message}
+}
+async function control(action,params={},question){
+ if(question&&!confirm(question))return
+ try{
+  const result=await request('control','POST',{action,...params})
+  if(action==='shutdown_bot'){box.textContent='Shutdown requested.';return}
+  await show(['generate_keys','delete_key','backup_keys'].includes(action)?'control/keys':'control/capabilities')
+  const note=add(box,'section',result.file?'Saved '+result.file:'Action completed.')
+  box.prepend(note)
+  if(result.generated_keys)add(note,'pre',result.generated_keys.join('\n'))
+ }catch(error){box.textContent=error.message}
+}
+function controls(actions){
+ const card=add(box,'article')
+ if(actions.includes('set_presence')){
+  add(card,'h2','Discord presence')
+  const status=add(card,'select')
+  for(const name of ['online','idle','dnd','invisible'])add(status,'option',name)
+  const activity=add(card,'input')
+  activity.placeholder='Playing'
+  button(card,'Update',()=>control('set_presence',{status:status.value,text:activity.value}))
+  add(card,'h2','Configured Discord channel')
+  const message=add(card,'textarea')
+  message.maxLength=2000
+  button(card,'Send message',()=>control('send_message',{message:message.value},'Send this message to the configured Discord channel?'))
+  button(card,'DM keys to owner',()=>control('post_keys',{},'Send up to 40 unused keys to the owner?'))
+ }
+ add(card,'h2','Maintenance')
+ button(card,'Clear activity log',()=>control('clear_logs',{},'Permanently clear recent activity?'))
+ button(card,'Reset stats',()=>control('reset_stats',{},'Permanently reset all command, user and daily counts?'))
+ if(actions.includes('shutdown_bot'))button(card,'Stop bot',()=>control('shutdown_bot',{},'Disconnect the bot and stop this dashboard?'))
+}
+function keys(data){
+ const card=add(box,'article')
+ const count=add(card,'input')
+ count.type='number';count.min=1;count.max=1000;count.value=1
+ button(card,'Generate keys',()=>control('generate_keys',{count:Number(count.value)}))
+ button(card,'Back up keys locally',()=>control('backup_keys'))
+ add(card,'p','Only unused keys can be deleted. Revoke redeemed keys through the bot.')
+ for(const row of data){
+  const line=add(card,'details')
+  add(line,'summary',row.used?'Redeemed by '+row.user_id:'Unused key ending in '+row.key.slice(-4))
+  add(line,'code',row.key)
+  if(row.info?.created_at)add(line,'p','Created '+row.info.created_at)
+  if(row.info?.redeemed_at)add(line,'p','Redemption #'+row.info.redemption_order+' at '+row.info.redeemed_at)
+  if(!row.used)button(line,'Delete',()=>control('delete_key',{key:row.key},'Delete this unused key?'))
+ }
 }
 async function show(path){
  const version=++revision
@@ -51,12 +98,15 @@ async function show(path){
   const data=await request(path)
   if(version!==revision)return
   box.textContent=''
-  if(path==='applications'){
+  if(path==='control/keys')keys(data)
+  else if(path==='control/capabilities')controls(data.actions)
+  else if(path==='applications'){
    if(!data.length)add(box,'section','No applications yet.')
    for(const a of data.reverse()){
     const card=add(box,'article')
     add(card,'h2','#'+a.id+' · '+a.decision)
-    add(card,'small','User '+a.user)
+    add(card,'small',[a.username,'User '+a.user,a.created_at].filter(Boolean).join(' / '))
+    if(a.reviewed_at)add(card,'p','Reviewed by '+(a.reviewed_by||'unknown')+' at '+a.reviewed_at)
     const list=add(card,'dl')
     a.answers.forEach((answer,i)=>{
      add(list,'dt',['Reason for joining','Heard about Cinnamon','Invitation','What Cinnamon is'][i])

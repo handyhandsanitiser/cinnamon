@@ -112,7 +112,7 @@ fn input(c: &mut Command, p: &Path) -> Result<()> {
 
 async fn loud_v2(src: &Path, filters: &[String], dir: &Path) -> Result<PathBuf> {
     const MAX: u64 = 128 * 1024 * 1024;
-    let pcm = dir.join("stereo.f32");
+    let pcm = dir.join("decoded.wav");
     let mut decode = Command::new("ffmpeg");
     decode.args(["-nostdin", "-v", "error"]);
     input(&mut decode, src)?;
@@ -122,61 +122,34 @@ async fn loud_v2(src: &Path, filters: &[String], dir: &Path) -> Result<PathBuf> 
             "0:a:0",
             "-af",
             &filters.join(","),
-            "-ac",
-            "2",
-            "-ar",
-            "44100",
+            "-c:a",
+            "pcm_f64le",
             "-fs",
             &(MAX + 1).to_string(),
-            "-f",
-            "f32le",
         ])
         .arg(&pcm))
     .await?;
     ensure!(pcm.metadata()?.len() <= MAX, "Track too long for loudv2");
-    let samples = tokio::fs::read(&pcm).await?;
-    let processed = tokio::task::spawn_blocking(move || crate::dsp::process(samples)).await??;
-    tokio::fs::write(&pcm, processed).await?;
-    let raw = [
-        "-nostdin",
-        "-hide_banner",
-        "-f",
-        "f32le",
-        "-ar",
-        "44100",
-        "-ac",
-        "2",
-        "-i",
-    ];
-    let report = run(Command::new("ffmpeg").args(raw).arg(&pcm).args([
-        "-af",
-        "ebur128=framelog=verbose",
-        "-f",
-        "null",
-        "-",
-    ]))
-    .await?;
-    let integrated: f64 = report
-        .rsplit_once("I:")
-        .and_then(|(_, v)| v.split_whitespace().next())
-        .and_then(|v| v.parse().ok())
-        .ok_or_else(|| anyhow::anyhow!("Missing loudness measurement"))?;
-    // Upstream deliberately uses positive 12 LUFS before hard clipping.
-    let gain = if integrated > -70.0 {
-        12.0 - integrated
-    } else {
-        0.0
-    };
+    let wav = tokio::fs::read(&pcm).await?;
+    let (bytes, rate, channels) =
+        tokio::task::spawn_blocking(move || crate::dsp::process(wav)).await??;
+    let raw = dir.join("processed.pcm");
+    tokio::fs::write(&raw, bytes).await?;
     let output = dir.join("processed.wav");
     run(Command::new("ffmpeg")
-        .args(raw)
-        .arg(&pcm)
         .args([
-            "-af",
-            &format!("volume={gain}dB,asoftclip=type=hard"),
-            "-c:a",
-            "pcm_s16le",
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "s16le",
+            "-ar",
+            &rate.to_string(),
+            "-ac",
+            &channels.to_string(),
+            "-i",
         ])
+        .arg(raw)
         .arg(&output))
     .await?;
     Ok(output)

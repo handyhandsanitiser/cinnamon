@@ -1,5 +1,7 @@
+mod admin;
 mod audio;
 mod bot;
+mod coefficients;
 mod dsp;
 mod migrate;
 mod providers;
@@ -76,7 +78,11 @@ async fn main() -> Result<()> {
     .event_handler(bot.clone())
     .await?;
     if let Some(token) = admin {
-        state::dashboard(bot.state.clone(), token, Some((bot, client.http.clone())))?;
+        state::dashboard(
+            bot.state.clone(),
+            token,
+            Some((bot, client.http.clone(), client.shard_manager.clone())),
+        )?;
     }
     client.start().await?;
     Ok(())

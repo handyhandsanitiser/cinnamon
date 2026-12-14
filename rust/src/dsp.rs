@@ -1,88 +1,129 @@
-//! Stereo float PCM at 44.1 kHz. Coefficients use the same Butterworth
-//! orders and crossover frequencies as Cinnamon's SciPy signal chain.
 use anyhow::{Result, ensure};
 
 #[derive(Default, Clone, Copy)]
-struct Section {
-    z1: f64,
-    z2: f64,
-}
-impl Section {
-    fn tick(&mut self, x: f64, [b0, b1, b2, a1, a2]: [f64; 5]) -> f64 {
-        let y = b0 * x + self.z1;
-        self.z1 = b1 * x - a1 * y + self.z2;
-        self.z2 = b2 * x - a2 * y;
+struct Filter([f64; 4]);
+impl Filter {
+    fn tick(&mut self, x: f64, c: &[f64; 9]) -> f64 {
+        let y = c[0] * x + self.0[0];
+        for j in 0..3 {
+            self.0[j] = self.0[j + 1] + c[j + 1] * x - c[j + 5] * y;
+        }
+        self.0[3] = c[4] * x - c[8] * y;
         y
     }
 }
-fn sample(bytes: &[u8]) -> f64 {
-    f32::from_le_bytes(bytes.try_into().unwrap()) as f64
-}
-pub fn process(mut pcm: Vec<u8>) -> Result<Vec<u8>> {
-    ensure!(!pcm.is_empty() && pcm.len().is_multiple_of(8));
-    let mut state = [[Section::default(); 4]; 2];
-    for (i, bytes) in pcm.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let [hp1, hp2, bp1, bp2] = &mut state[i % 2];
-        let x = sample(bytes);
-        ensure!(x.is_finite());
-        let x = hp1.tick(
-            x,
-            [
-                0.9879625153530331,
-                -0.9879625153530331,
-                0.,
-                -0.9879622959982962,
-                0.,
-            ],
-        );
-        let x = hp2.tick(x, [1., -2., 1., -1.9878169562522439, 0.9879627347077704]);
-        let band = bp1.tick(
-            x,
-            [
-                0.03478603744173828,
-                0.06957207488347655,
-                0.03478603744173828,
-                -1.3634738417784948,
-                0.6666003830199239,
-            ],
-        );
-        let band = bp2.tick(band, [1., -2., 1., -1.7450048683017063, 0.8200557749540887]);
-        bytes.copy_from_slice(&((x + band * 0.5) as f32).to_le_bytes());
+
+// BS.1770 gated mean energy, using the same block boundaries as pyloudnorm.
+fn gain(samples: &[f64], channels: usize, rate: u32, filters: &[[f64; 9]; 4]) -> f64 {
+    let sr = rate as f64;
+    let duration = (samples.len() / channels) as f64 / sr;
+    if duration < 0.4 || channels > 5 {
+        return 1.0;
     }
-    let frames = (pcm.len() / 8) as f64;
-    for (threshold, ratio, drive) in [(0.13, 3.5, 1.15_f64), (0.10, 4.5, 1.08)] {
-        let mut energy = [0.0; 2];
-        for (i, b) in pcm.as_chunks::<4>().0.iter().enumerate() {
-            energy[i % 2] += sample(b).powi(2);
+    let count = ((duration - 0.4) / 0.1).round_ties_even() as usize + 1;
+    let mut blocks = vec![0.; count];
+    let mut energy = Vec::with_capacity(samples.len() / channels);
+    for ch in 0..channels {
+        let mut shelf = Filter::default();
+        let mut hp = Filter::default();
+        energy.clear();
+        for frame in samples.chunks_exact(channels) {
+            let x = shelf.tick(frame[ch], &filters[2]);
+            energy.push(hp.tick(x, &filters[3]).powi(2));
         }
-        let gain = energy.map(|e| {
-            (threshold / ((e / frames).sqrt() + 1e-9))
-                .powf(ratio - 1.)
-                .min(1.)
-        });
-        let scale = drive.tanh();
-        for (i, b) in pcm.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let value = (sample(b) * gain[i % 2] * drive).tanh() / scale;
-            b.copy_from_slice(&(value as f32).to_le_bytes());
+        let weight = if channels == 1 {
+            2.
+        } else if ch >= 3 {
+            1.41
+        } else {
+            1.0
+        };
+        for (j, v) in blocks.iter_mut().enumerate() {
+            let start = (0.4 * (j as f64 * 0.25) * sr) as usize;
+            let end = (0.4 * (j as f64 * 0.25 + 1.) * sr) as usize;
+            *v += weight * energy[start..end.min(energy.len())].iter().sum::<f64>() / (0.4 * sr);
         }
     }
-    Ok(pcm)
+    let absolute = 10f64.powf((-70. + 0.691) / 10.);
+    blocks.retain(|e| *e >= absolute);
+    if blocks.is_empty() {
+        return f64::INFINITY;
+    }
+    let relative = blocks.iter().sum::<f64>() / blocks.len() as f64 / 10.;
+    blocks.retain(|e| *e > relative.max(absolute));
+    let lufs = -0.691 + 10. * (blocks.iter().sum::<f64>() / blocks.len() as f64).log10();
+    10f64.powf((12. - lufs) / 20.)
 }
 
-#[test]
-fn channels_are_independent() {
-    let mut input = vec![0; 8000];
-    input[..4].copy_from_slice(&0.1f32.to_le_bytes());
-    let result = process(input).unwrap();
-    assert!(sample(&result[..4]) > 0.1);
-    assert!(
-        result
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .all(|b| sample(&b[4..]) == 0.)
+// Input is a bounded float WAV created by FFmpeg, never the original upload.
+pub fn process(wav: Vec<u8>) -> Result<(Vec<u8>, u32, usize)> {
+    ensure!(wav.starts_with(b"RIFF") && wav.get(8..12) == Some(b"WAVE"));
+    let (mut rate, mut channels, mut pos) = (0, 0, 12);
+    let data = loop {
+        let Some(h) = wav.get(pos..pos + 8) else {
+            anyhow::bail!("Missing audio")
+        };
+        let n = u32::from_le_bytes(h[4..].try_into()?) as usize;
+        pos += 8;
+        ensure!(n <= wav.len() - pos);
+        if &h[..4] == b"fmt " {
+            ensure!(n >= 16 && wav[pos + 14..pos + 16] == [64, 0]);
+            channels = u16::from_le_bytes(wav[pos + 2..pos + 4].try_into()?) as usize;
+            rate = u32::from_le_bytes(wav[pos + 4..pos + 8].try_into()?);
+        } else if &h[..4] == b"data" {
+            break &wav[pos..pos + n];
+        }
+        pos += n + n % 2;
+    };
+    ensure!(
+        (1..=32).contains(&channels) && !data.is_empty() && data.len().is_multiple_of(8 * channels)
     );
-    assert!(process(vec![0; 7]).is_err());
+    let filters = crate::coefficients::filters(rate)
+        .ok_or_else(|| anyhow::anyhow!("Unsupported sample rate"))?;
+    let mut samples: Vec<_> = data
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|b| f64::from_le_bytes(*b))
+        .collect();
+    drop(wav);
+    let frames = samples.len() / channels;
+    for ch in 0..channels {
+        let mut hp = Filter::default();
+        let mut band = Filter::default();
+        for x in samples.iter_mut().skip(ch).step_by(channels) {
+            ensure!(x.is_finite());
+            let high = hp.tick(*x, &filters[0]);
+            *x = high + 0.5 * band.tick(high, &filters[1]);
+        }
+        for (threshold, ratio, drive) in [(0.13, 3.5, 1.15_f64), (0.10, 4.5, 1.08)] {
+            let energy = samples
+                .iter()
+                .skip(ch)
+                .step_by(channels)
+                .map(|x| x * x)
+                .sum::<f64>();
+            let scale = (threshold / ((energy / frames as f64).sqrt() + 1e-9))
+                .powf(ratio - 1.)
+                .min(1.);
+            let norm = drive.tanh();
+            for x in samples.iter_mut().skip(ch).step_by(channels) {
+                *x = (*x * scale * drive).tanh() / norm;
+            }
+        }
+    }
+    // Python duplicates mono before metering. Sum the two identical energies.
+    let g = gain(&samples, channels, rate, &filters);
+
+    let mut out = Vec::with_capacity(frames * channels.max(2) * 2);
+    for x in samples {
+        let value = ((x * g).clamp(-1., 1.) * 32767.) as i16;
+        out.extend(value.to_le_bytes());
+        if channels == 1 {
+            out.extend(value.to_le_bytes());
+        }
+    }
+    Ok((out, rate, channels.max(2)))
 }
 
 // This reads only the bounded, signed 16-bit WAV generated by our FFmpeg stage.
@@ -155,4 +196,17 @@ fn filter_pcm(data: &mut [u8], channels: usize, rate: u32, normalize: bool, loss
         }
         *b = v.to_le_bytes();
     }
+}
+
+#[test]
+fn loudness_gate_edges() {
+    let filters = crate::coefficients::filters(48000).unwrap();
+    assert_eq!(gain(&vec![0.0; 19199], 1, 48000, &filters), 1.);
+    assert!(gain(&vec![0.0; 19200], 1, 48000, &filters).is_infinite());
+    let mono: Vec<_> = (0..19200).map(|i| (i as f64 * 0.11).sin()).collect();
+    let stereo: Vec<_> = mono.iter().flat_map(|&x| [x, x]).collect();
+    assert_eq!(
+        gain(&mono, 1, 48000, &filters),
+        gain(&stereo, 2, 48000, &filters)
+    );
 }

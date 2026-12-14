@@ -10,6 +10,25 @@ use serenity::{
 use std::time::Duration;
 use tokio::sync::oneshot;
 
+#[async_trait]
+trait ReviewService: Sync {
+    async fn grant(&self, user: u64) -> Result<()>;
+    async fn notify(&self, user: u64, choice: &str) -> Result<()>;
+}
+struct DiscordReview<'a>(&'a Bot, &'a serenity::http::Http);
+#[async_trait]
+impl ReviewService for DiscordReview<'_> {
+    async fn grant(&self, user: u64) -> Result<()> {
+        self.0.role(self.1, user, true).await
+    }
+    async fn notify(&self, user: u64, choice: &str) -> Result<()> {
+        UserId::new(user)
+            .dm(self.1, reply(&format!("Application decision — {choice}")))
+            .await?;
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub struct Bot {
     pub state: Shared,
@@ -76,7 +95,8 @@ fn reply(text: &str) -> CreateMessage {
 }
 #[async_trait]
 impl EventHandler for Bot {
-    async fn ready(&self, _: Context, r: Ready) {
+    async fn ready(&self, ctx: Context, r: Ready) {
+        self.state.lock().unwrap().shard = Some(ctx.shard);
         println!(
             "Connected as {} · https://github.com/1012020/cinnamon",
             r.user.name
@@ -106,7 +126,7 @@ impl EventHandler for Bot {
     }
 }
 impl Bot {
-    fn answer(&self, user: u64, text: &str) -> Result<String> {
+    fn answer(&self, user: u64, username: &str, text: &str) -> Result<String> {
         let mut state = self.state.lock().unwrap();
         let Some(draft) = state.drafts.get_mut(&user) else {
             return Ok(String::new());
@@ -124,7 +144,13 @@ impl Bot {
         let mut answers = draft[1..].to_vec();
         answers.push(text.into());
         state.update(|d| {
+            ensure!(!d.apps.iter().any(|a| a.user == user), "Already applied");
             d.apps.push(Application {
+                review: Review {
+                    username: Some(username.into()),
+                    created_at: Some(timestamp()),
+                    ..Default::default()
+                },
                 user,
                 answers,
                 decision: "pending".into(),
@@ -150,6 +176,17 @@ impl Bot {
         http: &serenity::http::Http,
         index: usize,
         choice: &str,
+        reviewer: &str,
+    ) -> Result<()> {
+        self.review_with(&DiscordReview(self, http), index, choice, reviewer)
+            .await
+    }
+    async fn review_with(
+        &self,
+        service: &impl ReviewService,
+        index: usize,
+        choice: &str,
+        reviewer: &str,
     ) -> Result<()> {
         let _guard = crate::ACCESS.lock().await;
         ensure!(matches!(choice, "accept" | "reject"));
@@ -164,15 +201,16 @@ impl Bot {
             .context("application")?;
         ensure!(app.decision == "pending");
         if choice == "accept" {
-            self.role(http, app.user, true).await?;
+            service.grant(app.user).await?;
         }
         self.state.lock().unwrap().update(|d| {
             d.apps[index].decision = choice.into();
+            d.apps[index].review.reviewed_by = Some(reviewer.into());
+            d.apps[index].review.reviewed_at = Some(timestamp());
             Ok(())
         })?;
-        let _ = UserId::new(app.user)
-            .dm(http, reply(&format!("Application decision — {choice}")))
-            .await;
+        // Discord may reject DMs. The role and decision have already been saved.
+        let _ = service.notify(app.user, choice).await;
         Ok(())
     }
     async fn handle(&self, c: &Context, m: &Message) -> Result<String> {
@@ -180,7 +218,7 @@ impl Bot {
         let dm = m.guild_id.is_none();
         let Some(line) = m.content.strip_prefix('!') else {
             return if dm {
-                self.answer(id, m.content.trim())
+                self.answer(id, &m.author.name, m.content.trim())
             } else {
                 Ok(String::new())
             };
@@ -227,6 +265,7 @@ impl Bot {
         }
         self.state.lock().unwrap().update(|d| {
             d.record(id, cmd);
+            d.profiles.entry(id).or_default().username = Some(m.author.name.clone());
             Ok(())
         })?;
         match cmd {
@@ -276,22 +315,9 @@ impl Bot {
                         first.parse::<usize>()?
                     };
                     ensure!((1..=40).contains(&n));
-                    let keys: Vec<_> = (0..n).map(|_| uuid::Uuid::new_v4().to_string()).collect();
-                    for k in &keys {
-                        d.keys.insert(k.clone(), None);
-                    }
-                    Ok(keys.join("\n"))
+                    Ok(d.generate(n)?.join("\n"))
                 } else {
-                    Ok(format!(
-                        "Unused keys\n{}",
-                        d.keys
-                            .iter()
-                            .filter(|(_, v)| v.is_none())
-                            .take(40)
-                            .map(|(k, _)| k.as_str())
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    ))
+                    Ok(format!("Unused keys\n{}", d.unused()))
                 }
             }),
             "redeem" | "revoke" | "decideapp" => {
@@ -311,11 +337,27 @@ impl Bot {
                     self.role(&c.http, id, true).await?;
                     self.state.lock().unwrap().update(|d| d.redeem(first, id))?;
                 } else if cmd == "revoke" {
-                    let user = first.parse::<u64>()?;
+                    let user = first
+                        .trim_start_matches("<@")
+                        .trim_start_matches('!')
+                        .trim_end_matches('>')
+                        .parse::<u64>()?;
                     ensure!(user != 0);
+                    if !self
+                        .state
+                        .lock()
+                        .unwrap()
+                        .data
+                        .keys
+                        .values()
+                        .any(|v| *v == Some(user))
+                    {
+                        return Ok("No redeemed key for that member.".into());
+                    }
                     self.role(&c.http, user, false).await?;
                     self.state.lock().unwrap().update(|d| {
                         d.keys.retain(|_, v| *v != Some(user));
+                        d.key_info.retain(|key, _| d.keys.contains_key(key));
                         Ok(())
                     })?;
                 } else {
@@ -324,17 +366,44 @@ impl Bot {
                         .checked_sub(1)
                         .context("invalid index")?;
                     let choice = *args.get(1).context("decision")?;
-                    self.review(&c.http, index, choice).await?;
+                    self.review(&c.http, index, choice, &id.to_string()).await?;
                 }
                 Ok("Done.".into())
             }
             "whois" => {
-                let user = first.parse::<u64>()?;
+                let user = first
+                    .trim_start_matches("<@")
+                    .trim_start_matches('!')
+                    .trim_end_matches('>')
+                    .parse::<u64>()?;
+                ensure!(user > 0);
                 let s = self.state.lock().unwrap();
+                let d = &s.data;
+                let profile = d.profiles.get(&user);
+                let name = profile
+                    .and_then(|p| p.username.as_deref())
+                    .unwrap_or("Unknown");
+                let last = profile
+                    .and_then(|p| p.last_command.as_deref())
+                    .unwrap_or("Never");
+                let key = d.keys.iter().find(|(_, u)| **u == Some(user));
+                let info = key.and_then(|(k, _)| d.key_info.get(k));
+                let order = info
+                    .and_then(|v| v.redemption_order)
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "Unknown".into());
+                let when = info
+                    .and_then(|v| v.redeemed_at.as_deref())
+                    .unwrap_or("Unknown");
+                let access = if key.is_some() {
+                    format!("Redemption #{order} at {when}")
+                } else {
+                    "No key redeemed".into()
+                };
                 Ok(format!(
-                    "Key redeemed — {} · Commands — {}",
-                    s.data.keys.values().any(|v| *v == Some(user)),
-                    s.data.users.get(&user).unwrap_or(&0)
+                    "{name} ({user})\nDiscord account created <t:{}:R>\n{access}\nCommands {} · Last command {last}",
+                    ((user >> 22) + 1420070400000) / 1000,
+                    d.users.get(&user).unwrap_or(&0)
                 ))
             }
             "listapps" | "showapp" => {
@@ -346,6 +415,7 @@ impl Bot {
                             .apps
                             .iter()
                             .enumerate()
+                            .filter(|(_, a)| a.decision == "pending")
                             .rev()
                             .take(35)
                             .map(|(i, a)| format!("{} · {} · {}", i + 1, a.user, a.decision))
@@ -356,7 +426,12 @@ impl Bot {
                     let a = s
                         .data
                         .apps
-                        .get(first.parse::<usize>()?.saturating_sub(1))
+                        .get(
+                            first
+                                .parse::<usize>()?
+                                .checked_sub(1)
+                                .context("Invalid application")?,
+                        )
                         .context("application")?;
                     Ok(format!(
                         "{} · {}\n{}",
@@ -504,6 +579,84 @@ impl Bot {
                     .add_file(CreateAttachment::path(out).await?),
             )
             .await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    use std::sync::Mutex;
+    #[derive(Default)]
+    struct Mock {
+        calls: Mutex<Vec<String>>,
+        refuse_role: bool,
+    }
+    #[async_trait]
+    impl ReviewService for Mock {
+        async fn grant(&self, user: u64) -> Result<()> {
+            self.calls.lock().unwrap().push(format!("grant {user}"));
+            ensure!(!self.refuse_role, "Role unavailable");
+            Ok(())
+        }
+        async fn notify(&self, user: u64, choice: &str) -> Result<()> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("notify {user} {choice}"));
+            bail!("DMs disabled")
+        }
+    }
+    #[tokio::test]
+    async fn role_failure_retry_and_duplicate_review() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let bot = Bot {
+            state: State::load_in(dir.path())?,
+            owner: 1,
+            guild: 2,
+            channel: 3,
+            role: 4,
+        };
+        for user in [51, 52] {
+            bot.state.lock().unwrap().drafts.insert(user, vec![]);
+            for answer in ["yes", "one", "two", "three", "four"] {
+                bot.answer(user, "tester", answer)?;
+            }
+        }
+        let mut mock = Mock {
+            refuse_role: true,
+            ..Default::default()
+        };
+        assert!(
+            bot.review_with(&mock, 0, "accept", "dashboard")
+                .await
+                .is_err()
+        );
+        assert_eq!(bot.state.lock().unwrap().data.apps[0].decision, "pending");
+        mock.refuse_role = false;
+        let (first, second) = tokio::join!(
+            bot.review_with(&mock, 0, "accept", "dashboard"),
+            bot.review_with(&mock, 0, "accept", "dashboard")
+        );
+        assert_ne!(first.is_ok(), second.is_ok());
+        bot.review_with(&mock, 1, "reject", "owner").await?;
+        assert_eq!(
+            *mock.calls.lock().unwrap(),
+            [
+                "grant 51",
+                "grant 51",
+                "notify 51 accept",
+                "notify 52 reject"
+            ]
+        );
+        let saved = State::load_in(dir.path())?;
+        let state = saved.lock().unwrap();
+        let apps = &state.data.apps;
+        assert_eq!(apps[0].decision, "accept");
+        assert_eq!(apps[0].review.reviewed_by.as_deref(), Some("dashboard"));
+        assert!(apps[0].review.reviewed_at.is_some());
+        assert_eq!(apps[1].decision, "reject");
+        assert_eq!(apps[1].answers, ["one", "two", "three", "four"]);
         Ok(())
     }
 }

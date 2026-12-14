@@ -8,6 +8,8 @@ use std::{collections::BTreeMap, fs::File, path::Path};
 
 #[derive(Deserialize)]
 struct Key {
+    #[serde(flatten)]
+    info: crate::state::KeyInfo,
     used: bool,
     user_id: Option<u64>,
 }
@@ -18,6 +20,8 @@ struct Preset {
 }
 #[derive(Deserialize)]
 struct App {
+    #[serde(flatten)]
+    review: crate::state::Review,
     id: usize,
     user_id: u64,
     reason: String,
@@ -33,6 +37,8 @@ struct Stats {
 }
 #[derive(Deserialize)]
 struct User {
+    #[serde(flatten)]
+    profile: crate::state::Profile,
     commands: u64,
 }
 
@@ -51,6 +57,7 @@ pub fn import(dir: &Path, dest: &Path) -> Result<()> {
             !key.is_empty() && v.used == v.user_id.is_some() && v.user_id != Some(0),
             "Inconsistent key record"
         );
+        data.key_info.insert(key.clone(), v.info);
         data.keys.insert(key, v.user_id);
     }
     let mut apps: Vec<App> = read(dir, "applications.json")?;
@@ -68,6 +75,7 @@ pub fn import(dir: &Path, dest: &Path) -> Result<()> {
         };
         data.apps.push(Application {
             user: a.user_id,
+            review: a.review,
             answers: vec![a.reason, a.heard_from, a.invited_by, a.what_is],
             decision: status.into(),
         });
@@ -87,6 +95,11 @@ pub fn import(dir: &Path, dest: &Path) -> Result<()> {
     }
     let stats: Stats = read(dir, "stats.json")?;
     data.counts = stats.commands;
+    data.profiles = stats
+        .users
+        .iter()
+        .map(|(id, u)| (*id, u.profile.clone()))
+        .collect();
     data.users = stats
         .users
         .into_iter()
@@ -126,15 +139,15 @@ fn migration_preserves_access_and_refuses_overwrite() -> Result<()> {
     for (file, body) in [
         (
             "keys",
-            r#"{"one":{"used":true,"user_id":17},"two":{"used":false,"user_id":null}}"#,
+            r#"{"one":{"used":true,"user_id":17,"redemption_order":4},"two":{"used":false,"user_id":null}}"#,
         ),
         (
             "applications",
-            r#"[{"id":1,"user_id":17,"reason":"a","heard_from":"b","invited_by":"c","what_is":"d","status":"accepted"}]"#,
+            r#"[{"id":1,"user_id":17,"reason":"a","heard_from":"b","invited_by":"c","what_is":"d","status":"accepted","reviewed_by":"moderator"}]"#,
         ),
         (
             "stats",
-            r#"{"commands":{"convert":4},"users":{"17":{"commands":4}}}"#,
+            r#"{"commands":{"convert":4},"users":{"17":{"commands":4,"username":"example"}}}"#,
         ),
         ("history", r#"[["convert","2026-02-01T10:12:30",10]]"#),
         (
@@ -151,6 +164,12 @@ fn migration_preserves_access_and_refuses_overwrite() -> Result<()> {
     assert!(data.redeem("one", 19).is_err());
     data.redeem("two", 19)?;
     assert_eq!(data.apps[0].decision, "accept");
+    assert_eq!(
+        data.apps[0].review.reviewed_by.as_deref(),
+        Some("moderator")
+    );
+    assert_eq!(data.profiles[&17].username.as_deref(), Some("example"));
+    assert_eq!(data.key_info["two"].redemption_order, Some(5));
     assert_eq!(data.users[&17], 4);
     assert_eq!(data.daily["2026-02-01"]["convert"], 1);
     assert_eq!(data.presets[&17].len(), 1);
