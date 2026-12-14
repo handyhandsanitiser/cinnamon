@@ -1,5 +1,8 @@
 mod audio;
 mod bot;
+mod dsp;
+mod migrate;
+mod providers;
 mod state;
 use anyhow::{Result, ensure};
 use serenity::all::{Client, GatewayIntents};
@@ -16,6 +19,10 @@ fn id(name: &str) -> Result<u64> {
 async fn main() -> Result<()> {
     println!("Cinnamon by 1012020 · https://github.com/1012020/cinnamon");
     let args: Vec<_> = env::args().skip(1).collect();
+    if args.first().is_some_and(|s| s == "import") {
+        ensure!(args.len() == 2, "import DATA_DIRECTORY");
+        return migrate::import(Path::new(&args[1]), Path::new("./state.json"));
+    }
     if args.first().is_some_and(|s| s == "render") {
         ensure!(
             args.len() >= 3,
@@ -45,13 +52,13 @@ async fn main() -> Result<()> {
         .await;
     }
     let state = state::State::load()?;
-    if let Ok(token) = env::var("ADMIN_TOKEN")
-        && !token.is_empty()
-    {
-        state::dashboard(state.clone(), token)?;
-    }
+    let admin = env::var("ADMIN_TOKEN").ok().filter(|s| !s.is_empty());
     if args.first().is_some_and(|s| s == "dashboard") {
-        ensure!(env::var("ADMIN_TOKEN").is_ok_and(|s| !s.is_empty()));
+        state::dashboard(
+            state.clone(),
+            admin.ok_or_else(|| anyhow::anyhow!("Missing ADMIN_TOKEN"))?,
+            None,
+        )?;
         tokio::signal::ctrl_c().await?;
         return Ok(());
     }
@@ -66,8 +73,11 @@ async fn main() -> Result<()> {
         env::var("DISCORD_BOT_TOKEN")?,
         GatewayIntents::non_privileged() | GatewayIntents::MESSAGE_CONTENT,
     )
-    .event_handler(bot)
+    .event_handler(bot.clone())
     .await?;
+    if let Some(token) = admin {
+        state::dashboard(bot.state.clone(), token, Some((bot, client.http.clone())))?;
+    }
     client.start().await?;
     Ok(())
 }

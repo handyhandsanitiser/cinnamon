@@ -4,6 +4,18 @@ use tokio::process::Command;
 use url::Url;
 
 pub const LIMIT: u64 = 10 * 1024 * 1024;
+pub const FORMATS: &[&str] = &["wav", "mp3", "ogg", "m4a", "flac", "opus", "aac"];
+pub fn preset<'a>(steps: &[&'a str]) -> Result<(&'a str, usize)> {
+    let (format, n) = match steps {
+        [effects @ .., "convert", fmt] if FORMATS.contains(fmt) => (*fmt, effects.len()),
+        _ => ("mp3", steps.len()),
+    };
+    ensure!(
+        !steps.is_empty() && n <= 10 && steps[..n].iter().all(|s| EFFECTS.contains(s)),
+        "Invalid preset"
+    );
+    Ok((format, n))
+}
 pub const EFFECTS: &[&str] = &["nobass", "loud", "loudv2", "2db", "normalize", "compress"];
 
 async fn run(c: &mut Command) -> Result<String> {
@@ -82,6 +94,78 @@ fn input(c: &mut Command, p: &Path) -> Result<()> {
     Ok(())
 }
 
+async fn loud_v2(src: &Path, filters: &[String], dir: &Path) -> Result<PathBuf> {
+    const MAX: u64 = 128 * 1024 * 1024;
+    let pcm = dir.join("stereo.f32");
+    let mut decode = Command::new("ffmpeg");
+    decode.args(["-nostdin", "-v", "error"]);
+    input(&mut decode, src)?;
+    run(decode
+        .args([
+            "-map",
+            "0:a:0",
+            "-af",
+            &filters.join(","),
+            "-ac",
+            "2",
+            "-ar",
+            "44100",
+            "-fs",
+            &(MAX + 1).to_string(),
+            "-f",
+            "f32le",
+        ])
+        .arg(&pcm))
+    .await?;
+    ensure!(pcm.metadata()?.len() <= MAX, "Track too long for loudv2");
+    let samples = tokio::fs::read(&pcm).await?;
+    let processed = tokio::task::spawn_blocking(move || crate::dsp::process(samples)).await??;
+    tokio::fs::write(&pcm, processed).await?;
+    let raw = [
+        "-nostdin",
+        "-hide_banner",
+        "-f",
+        "f32le",
+        "-ar",
+        "44100",
+        "-ac",
+        "2",
+        "-i",
+    ];
+    let report = run(Command::new("ffmpeg").args(raw).arg(&pcm).args([
+        "-af",
+        "ebur128=framelog=verbose",
+        "-f",
+        "null",
+        "-",
+    ]))
+    .await?;
+    let integrated: f64 = report
+        .rsplit_once("I:")
+        .and_then(|(_, v)| v.split_whitespace().next())
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| anyhow::anyhow!("Missing loudness measurement"))?;
+    // Upstream deliberately uses positive 12 LUFS before hard clipping.
+    let gain = if integrated > -70.0 {
+        12.0 - integrated
+    } else {
+        0.0
+    };
+    let output = dir.join("processed.wav");
+    run(Command::new("ffmpeg")
+        .args(raw)
+        .arg(&pcm)
+        .args([
+            "-af",
+            &format!("volume={gain}dB,asoftclip=type=hard"),
+            "-c:a",
+            "pcm_s16le",
+        ])
+        .arg(&output))
+    .await?;
+    Ok(output)
+}
+
 pub async fn render(
     src: &Path,
     intro: Option<&Path>,
@@ -95,6 +179,8 @@ pub async fn render(
         "wav" | "mp3" | "ogg" | "m4a" | "flac" | "opus" | "aac"
     ));
     ensure!(effects.len() <= 10);
+    let mut stage = None;
+    let mut src = src.to_path_buf();
     let mut filters = vec!["aresample=44100".to_string()];
     for effect in effects {
         let filter = match *effect {
@@ -102,14 +188,18 @@ pub async fn render(
             "nobass" => "highpass=f=300:p=1,volume=4dB",
             "loud" => "aformat=channel_layouts=stereo,volume=300dB,asoftclip=type=hard",
             "loudv2" => {
-                "highpass=f=85,acompressor=threshold=0.11:ratio=4.5,asoftclip=type=tanh,loudnorm=I=-12:TP=-1.5:LRA=7,aresample=44100"
+                let dir = tempfile::tempdir()?;
+                src = loud_v2(&src, &filters, dir.path()).await?;
+                stage = Some(dir);
+                filters.truncate(1);
+                continue;
             }
             "normalize" => "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=44100",
             "2db" => {
                 filters.push("highpass=f=10:p=1".into());
                 let mut probe = Command::new("ffmpeg");
                 probe.args(["-nostdin", "-hide_banner"]);
-                input(&mut probe, src)?;
+                input(&mut probe, &src)?;
                 let log = run(probe.args([
                     "-vn",
                     "-af",
@@ -147,7 +237,7 @@ pub async fn render(
     }
     let mut c = Command::new("ffmpeg");
     c.args(["-nostdin", "-v", "error", "-n"]);
-    input(&mut c, src)?;
+    input(&mut c, &src)?;
     if let Some(p) = intro {
         input(&mut c, p)?;
         let fmt = "aresample=44100,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS";
@@ -166,5 +256,6 @@ pub async fn render(
         c.args(["-b:a", "96k", "-ar", "44100"]);
     }
     run(c.args(["-map_metadata", "-1"]).arg(out)).await?;
+    drop(stage);
     Ok(())
 }

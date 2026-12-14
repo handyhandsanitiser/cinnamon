@@ -12,6 +12,7 @@ uuid={version="1",features=["v4"]}
 anyhow="1"
 tiny_http="0.12"
 url="2"
+time={version="0.3",features=["parsing"]}
 
 [profile.dev]
 debug=0

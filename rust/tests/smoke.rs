@@ -77,12 +77,21 @@ fn dashboard_auth() {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         std::thread::sleep(Duration::from_secs(1));
         assert!(child.try_wait().unwrap().is_none());
-        for (key, status) in [("wrong", "401"), ("test-only-local-token", "200")] {
+        for (method, path, key, status) in [
+            ("GET", "stats", "wrong", "401"),
+            ("GET", "stats", "test-only-local-token", "200"),
+            ("GET", "daily", "test-only-local-token", "200"),
+            ("GET", "applications", "wrong", "401"),
+            ("POST", "review/1/accept", "wrong", "401"),
+            ("POST", "review/1/accept", "test-only-local-token", "400"),
+            ("POST", "cancel/5", "wrong", "401"),
+            ("GET", "unknown", "test-only-local-token", "404"),
+        ] {
             let mut stream = TcpStream::connect("127.0.0.1:8080").unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(3)))
                 .unwrap();
-            write!(stream,"GET /api/stats HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {key}\r\nConnection: close\r\n\r\n").unwrap();
+            write!(stream,"{method} /api/{path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {key}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
             let mut buf = String::new();
             stream.read_to_string(&mut buf).unwrap();
             assert!(buf.starts_with(&format!("HTTP/1.1 {status}")), "{buf}");

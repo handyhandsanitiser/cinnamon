@@ -1,17 +1,83 @@
-<!doctype html><meta charset=utf-8><title>Cinnamon · Admin</title>
-<style>body{background:#211b1a;color:#fff1df;font:16px system-ui;max-width:960px;margin:7vh auto;padding:20px}button,input{font:inherit;border:0;border-radius:6px;padding:10px;margin:3px}button{background:#ffd298;cursor:pointer}pre{background:#302927;padding:24px;white-space:pre-wrap;overflow-wrap:anywhere}a{color:#ffd298}</style>
-<h1>Cinnamon / Admin</h1><input type=password placeholder="Admin token" id=token><nav></nav><pre>Enter your token and choose a view.</pre>
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cinnamon · Admin</title>
+<style>
+body{background:#211b1a;color:#fff1df;font:16px/1.55 system-ui;max-width:960px;margin:6vh auto;padding:20px}
+button,input{font:inherit;border:0;border-radius:6px;padding:8px 12px;margin:3px}
+button{background:#ffd298;color:#301b12;cursor:pointer}button:hover,button[aria-current=true]{background:#ffad76}
+section,article{background:#302927;padding:22px;overflow-wrap:anywhere;margin:12px 0;border-radius:9px}
+a{color:#ffd298}table{width:100%;text-align:left}th,td{padding:7px;border-bottom:1px solid #52413c}
+dt{color:#ffd298}dd{margin:0 0 14px;white-space:pre-wrap}nav{margin:22px 0}small{color:#debaa3}
+</style>
+<h1>Cinnamon / Admin</h1>
+<form><label>Admin token <input type="password" autocomplete="off" required></label><button>Connect</button></form>
+<nav></nav><main aria-live="polite">Enter your token to load the dashboard.</main>
 <a href="https://github.com/1012020/cinnamon">Cinnamon by 1012020</a>
 <script>
-async function show(path,method='GET'){
- const res=await fetch('/api/'+path,{method,headers:{Authorization:'Bearer '+document.querySelector('input').value}})
- const box=document.querySelector('pre')
- box.textContent=res.statusText
- if(!res.ok)return
- const data=await res.json()
- box.textContent=JSON.stringify(data,null,2)
- if(path==='active-tasks')for(const id of data)button(box,'Cancel '+id,()=>show('cancel/'+id,'POST'))
+const box=document.querySelector('main'),nav=document.querySelector('nav')
+const labels={stats:'Overview',commands:'Commands',daily:'Daily usage',users:'Users',logs:'Recent activity',applications:'Applications','active-tasks':'Jobs',health:'Health'}
+let revision=0
+function add(parent,tag,text=''){
+ const el=document.createElement(tag)
+ el.textContent=text
+ parent.append(el)
+ return el
 }
-function button(parent,label,click){const b=document.createElement('button'); b.textContent=label;b.onclick=click;parent.append(b)}
-for(const path of ['stats','commands','users','logs','applications','active-tasks','health'])button(document.querySelector('nav'),path,()=>show(path))
-</script>
+function button(parent,label,action){add(parent,'button',label).onclick=action}
+function table(headers,rows){
+ if(!rows.length){add(box,'section','No records yet.');return}
+ const t=add(add(box,'section'),'table')
+ const head=add(t,'tr')
+ for(const name of headers)add(head,'th',name)
+ for(const row of rows){
+  const tr=add(t,'tr')
+  for(const value of row)add(tr,'td',value)
+ }
+}
+async function request(path,method='GET'){
+ const res=await fetch('/api/'+path,{method,headers:{Authorization:'Bearer '+document.querySelector('input').value}})
+ if(!res.ok)throw Error(await res.text())
+ return res.json()
+}
+async function act(path,view,question){
+ if(!confirm(question))return
+ try{await request(path,'POST');await show(view)}catch(error){box.textContent=error.message}
+}
+async function show(path){
+ const version=++revision
+ box.textContent='Loading…'
+ for(const b of nav.children)b.setAttribute('aria-current',String(b.textContent===labels[path]))
+ try{
+  const data=await request(path)
+  if(version!==revision)return
+  box.textContent=''
+  if(path==='applications'){
+   if(!data.length)add(box,'section','No applications yet.')
+   for(const a of data.reverse()){
+    const card=add(box,'article')
+    add(card,'h2','#'+a.id+' · '+a.decision)
+    add(card,'small','User '+a.user)
+    const list=add(card,'dl')
+    a.answers.forEach((answer,i)=>{
+     add(list,'dt',['Reason for joining','Heard about Cinnamon','Invitation','What Cinnamon is'][i])
+     add(list,'dd',answer)
+    })
+    if(a.can_review)for(const choice of ['accept','reject'])button(card,choice,()=>act('review/'+a.id+'/'+choice,path,choice+' application #'+a.id+'?'))
+   }
+  }else if(path==='active-tasks'){
+   if(!data.length)add(box,'section','No active jobs.')
+   for(const id of data)button(box,'Cancel job for '+id,()=>act('cancel/'+id,path,'Cancel this job?'))
+  }else if(path==='logs'){
+   table(['Time','User','Command'],data.map(([t,id,name])=>[new Date(t*1000).toLocaleString(),id,name]))
+  }else if(path==='daily'){
+   table(['Date','Commands'],Object.entries(data).reverse().map(([date,counts])=>[date,Object.values(counts).reduce((a,b)=>a+b,0)]))
+  }else{
+   const rows=Object.entries(data)
+   if(['commands','users'].includes(path))rows.sort((a,b)=>b[1]-a[1])
+   table([labels[path],'Value'],rows.map(([k,v])=>[k.replaceAll('_',' '),v]))
+  }
+ }catch(error){if(version===revision)box.textContent=error.message}
+}
+for(const [path,label] of Object.entries(labels))button(nav,label,()=>show(path))
+document.querySelector('form').onsubmit=e=>{e.preventDefault();show('stats')}
+</script></html>

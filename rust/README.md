@@ -17,7 +17,7 @@ cargo test --locked
 cargo test --locked -- --include-ignored
 ```
 
-Use new output filenames. The renderer refuses to overwrite existing files. The loud effect deliberately clips the signal. Lower playback volume before listening.
+Use new output filenames. The renderer refuses to overwrite existing files. Both loud and loudv2 deliberately clip the signal. Lower playback volume before listening.
 
 ## Discord
 
@@ -34,7 +34,7 @@ Set these environment variables in the process that launches the bot. The execut
 | ACCESS_ROLE_ID | Role granted by key or accepted application |
 | ADMIN_TOKEN | Optional private dashboard token of at least 16 characters |
 
-Run `cargo run --locked` from a private writable directory containing the project, or run the built executable from a dedicated data directory. Only run one instance per directory. Protect and back up state.json. It contains keys, application answers, presets, user IDs and aggregate counts. It starts fresh and does not import upstream JSON. In-progress applications and jobs expire on restart.
+Run `cargo run --locked` from a private writable directory containing the project, or run the built executable from a dedicated data directory. Only run one instance per directory. Protect and back up state.json. It contains keys, application answers, presets, user IDs and aggregate counts. It starts fresh unless you explicitly run the importer. In-progress applications and jobs expire on restart.
 
 * Use !help to see commands. Send !convert ogg with an attachment or a Discord attachment URL. For !intro attach the main track first and the intro second. !download accepts YouTube and SoundCloud links.
 * !createpreset voice nobass 2db compress saves a private chain. Send !preset voice with an attachment. Use !presets and !presetdelete voice to manage it.
@@ -42,8 +42,22 @@ Run `cargo run --locked` from a private writable directory containing the projec
 * Owners can DM !genkey 3, !postkeys (up to 40 unused keys), !whois USER_ID and !revoke USER_ID. Members DM !redeem KEY. Role changes and local writes are separate operations. Check Discord roles after a disk error.
 * Jobs time out after three minutes. Up to four users can process audio concurrently. Use !cancel to stop your job or application. Inputs are capped at 64 MiB and Discord outputs at 10 MiB. Use !compress for smaller MP3s.
 
-With ADMIN_TOKEN set, open [the dashboard](http://127.0.0.1:8080/) and enter the token. Run `cargo run -- dashboard` for local inspection with the bot stopped. The dashboard shows counters, applications, the latest 200 command events, and active jobs. It supports cancellation. Keep it on loopback.
+With ADMIN_TOKEN set, open [the dashboard](http://127.0.0.1:8080/) and enter the token. Run `cargo run -- dashboard` for local inspection with the bot stopped. The dashboard shows counters, applications, the latest 200 command events, and active jobs. It supports cancellation and application review while the bot runs. Keep it on loopback.
+
+## Import from the Python version
+
+Stop both processes and back up the source directory. From a private working directory without an existing state.json, run `cargo run --locked -- import DATA_DIRECTORY` with your own data folder. Do not import the repository's sample records into a live server.
+
+The importer reads applications.json, keys.json, stats.json, history.json and presets.json. It preserves application numbers, answers and decisions, key ownership, command totals, user counts and daily command counts. It skips unsupported presets and reports the number skipped. It does not transfer reviewer metadata, error details, original event timestamps, settings or Discord roles. Existing state is never merged or overwritten.
+
+## Commands and limits
+
+* Append `convert ogg` or another supported output format to a preset to select its final format. The default is MP3.
+* Use `!stats day`, `!stats week`, `!stats month` or `!stats all`. Windows use UTC calendar days including today, with seven days per week and 30 per month. Imported history retains its recorded date.
+* `!status` probes the three configured hosts for reachability. A successful response does not guarantee that an upload will succeed.
+* For an oversized file, adding `--external` to an audio command allows public uploads to Litterbox, Tmpfiles or Tempfile in order of measured latency. Retries may leave multiple copies. Anyone with the link may access the file. Do not use this flag for private material. Without it, oversized files are rejected.
+* loudv2 uses a 44.1 kHz stereo Butterworth filter chain, two RMS compression and saturation stages, and FFmpeg integrated loudness measurement. It caps intermediate float PCM at 128 MiB, around six minutes. Output may differ from Python due to resampling, metering, rounding and codec behavior.
 
 ## Differences from upstream
 
-This is a partial port. The FFmpeg effects, particularly loudv2, approximate the Python DSP. Effects default to MP3. Channel duplication uses Vorbis. The bot uses Discord attachments only and does not send oversized results to external hosts. Status reports job activity. Stats are cumulative. Help and dashboard views are simplified. Application decisions and key management are available through Discord DMs. There is no historical data migration, provider probing, fuzzy help, channel purge, targeted joke command, hidden file embedding, logger bypass, bait generation or ID obfuscation.
+This is a partial port. Help, dashboard controls, logging, key distribution and preset handling differ. Channel purge, the targeted joke command, hidden file embedding, logger bypass, bait generation and ID obfuscation are omitted. Tests use synthetic audio, mock provider responses and local HTTP. They do not exercise live Discord roles, downloads or uploads.

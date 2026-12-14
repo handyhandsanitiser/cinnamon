@@ -10,6 +10,7 @@ use serenity::{
 use std::time::Duration;
 use tokio::sync::oneshot;
 
+#[derive(Clone)]
 pub struct Bot {
     pub state: Shared,
     pub owner: u64,
@@ -21,10 +22,11 @@ const HELP:&str="**Cinnamon** · https://github.com/1012020/cinnamon
 Attach audio or supply a Discord attachment URL.
 !convert mp3|wav|ogg|m4a|flac|opus|aac · !intro (main then intro) · !createchannels 1–32
 !2db · !nobass · !normalize · !compress · !loud · !loudv2
-Warning — loud intentionally clips the signal. Lower playback volume first.
+Warning — loud and loudv2 intentionally clip the signal. Lower playback volume first.
 !download <YouTube or SoundCloud URL> · !cancel
 !createpreset <name> <effects...> · !presets · !preset <name> · !presetdelete <name>
-!apply · !redeem <key> (DM only) · !stats · !status
+!apply · !redeem <key> (DM only) · !stats [day|week|month|all] · !status
+Add --external to allow public file hosting for oversized outputs.
 Owner commands in DMs — !listapps · !showapp <id> · !decideapp <id> accept|reject · !genkey [count] · !postkeys · !whois <user ID> · !revoke <user ID>";
 const QUESTIONS: [&str; 5] = [
     "You may only apply once. Type yes to continue or !cancel to stop.",
@@ -33,6 +35,39 @@ const QUESTIONS: [&str; 5] = [
     "Who invited you and why?",
     "What is Cinnamon?",
 ];
+
+fn suggest(query: &str) -> String {
+    let mut best = (3, "");
+    if (2..=16).contains(&query.len()) && query.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        for name in HELP
+            .split('!')
+            .skip(1)
+            .filter_map(|s| s.split_whitespace().next())
+        {
+            let mut row: Vec<_> = (0..=name.len()).collect();
+            for (i, a) in query.bytes().enumerate() {
+                let mut diagonal = row[0];
+                row[0] = i + 1;
+                for (j, b) in name.bytes().enumerate() {
+                    let cost = (diagonal + usize::from(a != b)).min(1 + row[j].min(row[j + 1]));
+                    diagonal = std::mem::replace(&mut row[j + 1], cost);
+                }
+            }
+            best = best.min((row[name.len()], name));
+        }
+    }
+    if best.0 <= 2 && !best.1.is_empty() {
+        format!("Did you mean !{}? Try !help.", best.1)
+    } else {
+        "Unknown command. Try !help.".into()
+    }
+}
+
+#[test]
+fn suggests_without_executing() {
+    assert!(suggest("conver").contains("!convert"));
+    assert!(!suggest("unrelated").contains("!convert"));
+}
 
 fn reply(text: &str) -> CreateMessage {
     CreateMessage::new()
@@ -99,15 +134,45 @@ impl Bot {
         state.drafts.remove(&user);
         Ok("Application submitted.".into())
     }
-    async fn role(&self, c: &Context, user: u64, add: bool) -> Result<()> {
+    async fn role(&self, http: &serenity::http::Http, user: u64, add: bool) -> Result<()> {
         let m = serenity::all::GuildId::new(self.guild)
-            .member(&c.http, UserId::new(user))
+            .member(http, UserId::new(user))
             .await?;
         if add {
-            m.add_role(&c.http, RoleId::new(self.role)).await?
+            m.add_role(http, RoleId::new(self.role)).await?
         } else {
-            m.remove_role(&c.http, RoleId::new(self.role)).await?
+            m.remove_role(http, RoleId::new(self.role)).await?
         }
+        Ok(())
+    }
+    pub async fn review(
+        &self,
+        http: &serenity::http::Http,
+        index: usize,
+        choice: &str,
+    ) -> Result<()> {
+        let _guard = crate::ACCESS.lock().await;
+        ensure!(matches!(choice, "accept" | "reject"));
+        let app = self
+            .state
+            .lock()
+            .unwrap()
+            .data
+            .apps
+            .get(index)
+            .cloned()
+            .context("application")?;
+        ensure!(app.decision == "pending");
+        if choice == "accept" {
+            self.role(http, app.user, true).await?;
+        }
+        self.state.lock().unwrap().update(|d| {
+            d.apps[index].decision = choice.into();
+            Ok(())
+        })?;
+        let _ = UserId::new(app.user)
+            .dm(http, reply(&format!("Application decision — {choice}")))
+            .await;
         Ok(())
     }
     async fn handle(&self, c: &Context, m: &Message) -> Result<String> {
@@ -158,7 +223,7 @@ impl Bot {
                     | "presetdelete"
             )
         {
-            return Ok("Unknown command. Try !help.".into());
+            return Ok(suggest(cmd));
         }
         self.state.lock().unwrap().update(|d| {
             d.record(id, cmd);
@@ -177,12 +242,15 @@ impl Bot {
                 }
                 .into())
             }
-            "status" => Ok(format!(
-                "Online · {} active jobs",
-                self.state.lock().unwrap().jobs.len()
-            )),
+            "status" => {
+                let jobs = self.state.lock().unwrap().jobs.len();
+                Ok(format!(
+                    "Online · {jobs} active jobs\n{}",
+                    crate::providers::status().await
+                ))
+            }
             "stats" => Ok(serde_json::to_string_pretty(
-                &self.state.lock().unwrap().data.counts,
+                &self.state.lock().unwrap().data.stats(first)?,
             )?),
             "apply" => {
                 if self
@@ -230,18 +298,22 @@ impl Bot {
                 if !dm {
                     return Ok("Please DM this command.".into());
                 }
-                let _guard = crate::ACCESS.lock().await;
+                let _guard = if cmd == "decideapp" {
+                    None
+                } else {
+                    Some(crate::ACCESS.lock().await)
+                };
                 if cmd == "redeem" {
                     {
                         let mut test = self.state.lock().unwrap().data.clone();
                         test.redeem(first, id)?;
                     }
-                    self.role(c, id, true).await?;
+                    self.role(&c.http, id, true).await?;
                     self.state.lock().unwrap().update(|d| d.redeem(first, id))?;
                 } else if cmd == "revoke" {
                     let user = first.parse::<u64>()?;
                     ensure!(user != 0);
-                    self.role(c, user, false).await?;
+                    self.role(&c.http, user, false).await?;
                     self.state.lock().unwrap().update(|d| {
                         d.keys.retain(|_, v| *v != Some(user));
                         Ok(())
@@ -252,27 +324,7 @@ impl Bot {
                         .checked_sub(1)
                         .context("invalid index")?;
                     let choice = *args.get(1).context("decision")?;
-                    ensure!(matches!(choice, "accept" | "reject"));
-                    let app = self
-                        .state
-                        .lock()
-                        .unwrap()
-                        .data
-                        .apps
-                        .get(index)
-                        .cloned()
-                        .context("application")?;
-                    ensure!(app.decision == "pending");
-                    if choice == "accept" {
-                        self.role(c, app.user, true).await?;
-                    }
-                    self.state.lock().unwrap().update(|d| {
-                        d.apps[index].decision = choice.into();
-                        Ok(())
-                    })?;
-                    let _ = UserId::new(app.user)
-                        .dm(&c.http, reply(&format!("Application decision — {choice}")))
-                        .await;
+                    self.review(&c.http, index, choice).await?;
                 }
                 Ok("Done.".into())
             }
@@ -333,10 +385,7 @@ impl Bot {
                 if cmd == "presetdelete" {
                     p.remove(first).context("preset")?;
                 } else {
-                    ensure!(
-                        (2..=11).contains(&args.len())
-                            && args[1..].iter().all(|v| audio::EFFECTS.contains(v))
-                    );
+                    audio::preset(&args[1..])?;
                     p.insert(
                         first.into(),
                         args[1..].iter().map(|s| s.to_string()).collect(),
@@ -370,6 +419,8 @@ impl Bot {
     }
     async fn audio(&self, c: &Context, m: &Message, cmd: &str, args: &mut Vec<&str>) -> Result<()> {
         let dir = tempfile::tempdir()?;
+        let external = args.contains(&"--external");
+        args.retain(|s| *s != "--external");
         let mut ext = "mp3";
         let mut channels = None;
         let mut chain = vec![];
@@ -401,7 +452,12 @@ impl Bot {
         } else if audio::EFFECTS.contains(&cmd) {
             chain.push(cmd.into());
         }
-        if !matches!(ext, "wav" | "mp3" | "ogg" | "m4a" | "flac" | "opus" | "aac") {
+        let steps = chain.iter().map(String::as_str).collect::<Vec<_>>();
+        let mut n = steps.len();
+        if cmd == "preset" {
+            (ext, n) = audio::preset(&steps)?;
+        }
+        if !audio::FORMATS.contains(&ext) {
             bail!("format")
         }
         let urls: Vec<_> = m
@@ -418,15 +474,17 @@ impl Bot {
             None
         };
         let out = dir.path().join(format!("cinnamon.{ext}"));
-        audio::render(
-            &src,
-            intro.as_deref(),
-            &chain.iter().map(String::as_str).collect::<Vec<_>>(),
-            channels,
-            &out,
-        )
-        .await?;
-        ensure!(out.metadata()?.len() <= audio::LIMIT, "over upload limit");
+        audio::render(&src, intro.as_deref(), &steps[..n], channels, &out).await?;
+        if out.metadata()?.len() > audio::LIMIT {
+            let text = if external {
+                let url = crate::providers::upload(&out).await?;
+                format!("Temporary public download — <{url}>")
+            } else {
+                "Over 10 MiB. Try !compress or add --external to allow public hosting on Litterbox, Tmpfiles or Tempfile.".into()
+            };
+            m.channel_id.send_message(&c.http, reply(&text)).await?;
+            return Ok(());
+        }
         m.channel_id
             .send_message(
                 &c.http,
