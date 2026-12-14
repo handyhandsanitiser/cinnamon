@@ -20,4 +20,4 @@ a discord bot for roblox revivals, inspired by aux/miku
 custom non-commercial license. if you use this code, you must publicly credit [this repo](https://github.com/1012020/cinnamon) somewhere your users will see. no commercial use.
 <img width="800" height="1184" alt="image" src="https://github.com/user-attachments/assets/96c07444-d983-4f0b-99e5-904d68c94469" />
 
-
+An experimental [Rust port](rust/README.md) is available alongside the Python bot.

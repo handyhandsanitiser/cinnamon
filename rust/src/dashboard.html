@@ -1,0 +1,17 @@
+<!doctype html><meta charset=utf-8><title>Cinnamon · Admin</title>
+<style>body{background:#211b1a;color:#fff1df;font:16px system-ui;max-width:960px;margin:7vh auto;padding:20px}button,input{font:inherit;border:0;border-radius:6px;padding:10px;margin:3px}button{background:#ffd298;cursor:pointer}pre{background:#302927;padding:24px;white-space:pre-wrap;overflow-wrap:anywhere}a{color:#ffd298}</style>
+<h1>Cinnamon / Admin</h1><input type=password placeholder="Admin token" id=token><nav></nav><pre>Enter your token and choose a view.</pre>
+<a href="https://github.com/1012020/cinnamon">Cinnamon by 1012020</a>
+<script>
+async function show(path,method='GET'){
+ const res=await fetch('/api/'+path,{method,headers:{Authorization:'Bearer '+document.querySelector('input').value}})
+ const box=document.querySelector('pre')
+ box.textContent=res.statusText
+ if(!res.ok)return
+ const data=await res.json()
+ box.textContent=JSON.stringify(data,null,2)
+ if(path==='active-tasks')for(const id of data)button(box,'Cancel '+id,()=>show('cancel/'+id,'POST'))
+}
+function button(parent,label,click){const b=document.createElement('button'); b.textContent=label;b.onclick=click;parent.append(b)}
+for(const path of ['stats','commands','users','logs','applications','active-tasks','health'])button(document.querySelector('nav'),path,()=>show(path))
+</script>
