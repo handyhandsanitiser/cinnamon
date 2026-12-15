@@ -4,7 +4,9 @@ mod bot;
 mod check;
 mod coefficients;
 mod dsp;
+mod logging;
 mod migrate;
+mod presets;
 mod providers;
 mod state;
 mod stats;
@@ -29,6 +31,15 @@ async fn main() -> Result<()> {
     if args.first().is_some_and(|s| s == "import") {
         ensure!(args.len() == 2, "import DATA_DIRECTORY");
         return migrate::import(Path::new(&args[1]), Path::new("./state.json"));
+    }
+    if args.first().is_some_and(|s| s == "soundtrack") {
+        ensure!(args.len() == 4, "soundtrack VIDEO AUDIO OUTPUT.mp4");
+        return audio::soundtrack(
+            Path::new(&args[1]),
+            Path::new(&args[2]),
+            Path::new(&args[3]),
+        )
+        .await;
     }
     if args.first().is_some_and(|s| s == "render") {
         ensure!(

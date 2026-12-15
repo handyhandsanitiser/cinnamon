@@ -1,4 +1,4 @@
-use crate::{audio, state::*};
+use crate::{audio, logging::Level, state::*};
 use anyhow::{Context as _, Result, bail, ensure};
 use serenity::{
     all::{
@@ -39,7 +39,7 @@ pub struct Bot {
 }
 const HELP:&str="**Cinnamon** · https://github.com/1012020/cinnamon
 Attach audio or supply a Discord attachment URL.
-!convert [ogg|mp3|wav|m4a|flac|opus|aac|wma] · !intro (main then intro) · !createchannels 1–32
+!convert [ogg|mp3|wav|m4a|flac|opus|aac|wma] · !intro (main then intro) · !soundtrack (video then audio) · !createchannels 1–32
 !2db · !nobass · !normalize · !compress · !loud · !loudv2
 Warning — loud and loudv2 intentionally clip the signal. Lower playback volume first.
 !download <YouTube or SoundCloud URL> · !cancel
@@ -71,12 +71,151 @@ impl Draft {
     }
 }
 
-fn help(query: &str) -> String {
-    let name = query.trim_start_matches('!').to_ascii_lowercase();
-    let detail = match name.as_str() {
-        "" | "help" | "commands" | "cmds" => return HELP.into(),
+const GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Download & Convert",
+        &["download", "convert", "compress", "intro", "soundtrack"],
+    ),
+    (
+        "Audio Processing",
+        &[
+            "loud",
+            "loudv2",
+            "2db",
+            "nobass",
+            "normalize",
+            "createchannels",
+        ],
+    ),
+    (
+        "Presets",
+        &["createpreset", "presets", "preset", "presetdelete"],
+    ),
+    ("Utilities", &["stats", "status", "cancel"]),
+    ("Access", &["apply", "redeem"]),
+    (
+        "Admin",
+        &[
+            "listapps",
+            "showapp",
+            "decideapp",
+            "genkey",
+            "postkeys",
+            "whois",
+            "revoke",
+        ],
+    ),
+];
+
+fn example(name: &str) -> String {
+    let args = match name {
+        "download" => " <YouTube or SoundCloud URL>",
+        "convert" => " ogg",
+        "createchannels" => " 4",
+        "createpreset" => " voice nobass 2db convert ogg",
+        "presets" => " shared",
+        "preset" | "presetdelete" => " voice",
+        "stats" => " graph",
+        "redeem" => " <key>",
+        "showapp" => " 1",
+        "decideapp" => " 1 accept",
+        "genkey" => " 3",
+        "whois" | "revoke" => " <user ID>",
+        _ => "",
+    };
+    format!("!{name}{args}")
+}
+fn menu(query: &str, preview: bool) -> Option<serenity::all::CreateEmbed> {
+    use serenity::all::{CreateEmbed, CreateEmbedFooter};
+    let name = query.trim().trim_start_matches('!').to_ascii_lowercase();
+    let mut card = CreateEmbed::new()
+        .colour(0xe1f6ff)
+        .url("https://github.com/1012020/cinnamon")
+        .footer(CreateEmbedFooter::new(
+            "Cinnamon by 1012020 · !help <command>",
+        ));
+    if preview || matches!(name.as_str(), "" | "help" | "commands" | "cmds") {
+        card=card.title(if preview{"Cinnamon · Audio preview"}else{"Cinnamon · Commands"})
+ .description("Attach audio or use a Discord attachment link. Lower the playback volume before using loud or loudv2. Add --external only to allow public file hosting.");
+        for (group, names) in GROUPS {
+            if preview
+                && !matches!(
+                    *group,
+                    "Download & Convert" | "Audio Processing" | "Presets"
+                )
+            {
+                continue;
+            }
+            card = card.field(
+                *group,
+                names
+                    .iter()
+                    .map(|n| format!("`!{n}`"))
+                    .collect::<Vec<_>>()
+                    .join("  "),
+                false,
+            );
+        }
+        return Some(card);
+    }
+    let category = name.strip_prefix("category ").unwrap_or(&name);
+    if !GROUPS
+        .iter()
+        .any(|(_, names)| names.contains(&name.as_str()))
+        && let Some((group, names)) = GROUPS
+            .iter()
+            .find(|(g, _)| g.eq_ignore_ascii_case(category))
+    {
+        card = card.title(format!("Cinnamon · {group}"));
+        for n in *names {
+            card = card.field(format!("`{}`", example(n)), description(n), false);
+        }
+        return Some(card);
+    }
+    let (group, _) = GROUPS
+        .iter()
+        .find(|(_, names)| names.contains(&name.as_str()))?;
+    let notes = match *group {
+        "Admin" => "Owner DMs only.",
+        "Presets" => "Private by default. Add --share in the server to share a preset.",
+        _ if name == "soundtrack" => "Send video first and replacement audio second.",
+        _ if name == "intro" => "Send the main track first and the intro second.",
+        _ if name == "redeem" => "Use DMs only. Never post a key publicly.",
+        _ if name == "download" => "Provide one link.",
+        "Audio Processing" | "Download & Convert" => {
+            "Use one attachment or Discord attachment URL."
+        }
+        _ => "See !help for all categories.",
+    };
+    Some(
+        card.title(format!("!{name}"))
+            .description(description(&name))
+            .field("Example", format!("`{}`", example(&name)), false)
+            .field("Notes", notes, false),
+    )
+}
+
+#[test]
+fn help_covers_categories_and_commands() {
+    for (category, names) in GROUPS {
+        assert!(menu(&category.to_lowercase(), false).is_some());
+        for n in *names {
+            let card = serde_json::to_value(menu(n, false).unwrap()).unwrap();
+            assert!(card["description"].as_str().unwrap().len() > 8);
+            assert!(card["fields"][0]["value"].as_str().unwrap().contains(*n));
+        }
+    }
+    assert!(menu("missing", false).is_none());
+    assert!(menu("category presets", false).is_some());
+    assert!(menu("!CONVERT", false).is_some());
+}
+fn description(name: &str) -> &'static str {
+    match name {
         "convert" => {
             "Attach a file and use !convert [format]. Defaults to Ogg. Also accepts MP3, WAV, FLAC, M4A, Opus, AAC or WMA."
+        }
+        "soundtrack" => {
+            "Attach a video first, then audio. Returns an MP4 with one default AAC soundtrack. Replaces existing sound and trims or pads it to the video length."
         }
         "intro" => {
             "Attach the main track first and the intro second. The intro plays first. Both tracks use the higher sample rate."
@@ -95,7 +234,7 @@ fn help(query: &str) -> String {
             "Lower your volume first. Both effects intentionally clip. Loudv2 also applies vocal filtering, compression and saturation."
         }
         "preset" | "createpreset" | "presets" | "presetdelete" => {
-            "Save a private chain with !createpreset voice nobass 2db convert ogg. Run !preset voice with an attachment. Use !presets to list or !presetdelete voice to remove it."
+            "Save a private chain with !createpreset voice nobass 2db convert ogg. Run !preset voice with an attachment. Add --share in the server to publish a chain. Use !presets shared to browse and !preset @voice to run it. Delete with !presetdelete @voice. Private presets stay separate."
         }
         "stats" => {
             "Choose hour, day, week, month or all. Use !stats graph for the last 24 hourly buckets in UTC."
@@ -106,12 +245,15 @@ fn help(query: &str) -> String {
         "cancel" => "Stop your current audio job or application draft.",
         "status" => "Check active jobs and provider response times.",
         "redeem" => "DM !redeem followed by your single-use key. Keep keys private.",
-        "genkey" | "postkeys" | "revoke" | "whois" | "listapps" | "showapp" | "decideapp" => {
-            return HELP.lines().last().unwrap_or_default().into();
-        }
-        _ => return suggest(&name),
-    };
-    format!("**!{name}**\n{detail}")
+        "genkey" => "Generate 1 to 40 single-use access keys.",
+        "postkeys" => "Send the owner up to 40 unused keys in a DM.",
+        "revoke" => "Revoke a member's redeemed key and remove their access role.",
+        "whois" => "Show a member's command activity and key redemption history.",
+        "listapps" => "List the 35 most recent pending applications.",
+        "showapp" => "Read an application by number.",
+        "decideapp" => "Accept or reject a pending application by number.",
+        _ => "Unknown command.",
+    }
 }
 
 fn suggest(query: &str) -> String {
@@ -154,12 +296,11 @@ fn reply(text: &str) -> CreateMessage {
 }
 #[async_trait]
 impl EventHandler for Bot {
-    async fn ready(&self, ctx: Context, r: Ready) {
-        self.state.lock().unwrap().shard = Some(ctx.shard);
-        println!(
-            "Connected as {} · https://github.com/1012020/cinnamon",
-            r.user.name
-        );
+    async fn ready(&self, ctx: Context, _: Ready) {
+        let mut state = self.state.lock().unwrap();
+        state.shard = Some(ctx.shard);
+        state.logger().event(Level::Info, "Connected", None);
+        println!("Connected to Discord");
     }
     async fn message(&self, ctx: Context, m: Message) {
         if m.author.bot {
@@ -174,7 +315,7 @@ impl EventHandler for Bot {
         let result = self.handle(&ctx, &m).await;
         let text = match result {
             Ok(s) => s,
-            Err(e) => {
+            Err(_) => {
                 if let Some(cmd) = m
                     .content
                     .strip_prefix('!')
@@ -183,13 +324,16 @@ impl EventHandler for Bot {
                 {
                     let mut state = self.state.lock().unwrap();
                     if state.data.counts.contains_key(&cmd) {
+                        state
+                            .logger()
+                            .event(Level::Error, "Command failed", Some(&cmd));
                         let _ = state.update(|d| {
                             *d.errors.entry(cmd).or_default() += 1;
                             Ok(())
                         });
                     }
                 }
-                eprintln!("Command failed: {e}");
+
                 "Command failed. Check !help, your inputs and bot permissions.".into()
             }
         };
@@ -363,7 +507,7 @@ impl Bot {
         let media = audio::EFFECTS.contains(&cmd)
             || matches!(
                 cmd,
-                "download" | "convert" | "intro" | "createchannels" | "preset"
+                "download" | "convert" | "intro" | "soundtrack" | "createchannels" | "preset"
             );
         let admin = matches!(
             cmd,
@@ -400,8 +544,31 @@ impl Bot {
             d.profiles.entry(id).or_default().username = Some(m.author.name.clone());
             Ok(())
         })?;
+        self.state
+            .lock()
+            .unwrap()
+            .logger()
+            .event(Level::Info, "Command", Some(cmd));
         match cmd {
-            "help" | "cmds" | "commands" | "preview" => Ok(help(first)),
+            "help" | "cmds" | "commands" | "preview" => {
+                let query = args.join(" ");
+                let Some(card) = menu(&query, cmd == "preview") else {
+                    return Ok(suggest(&query.to_ascii_lowercase()));
+                };
+                let sent = m
+                    .channel_id
+                    .send_message(
+                        &c.http,
+                        CreateMessage::new()
+                            .embed(card)
+                            .allowed_mentions(CreateAllowedMentions::new()),
+                    )
+                    .await;
+                if sent.is_err() {
+                    return Ok(HELP.into());
+                }
+                Ok(String::new())
+            }
             "cancel" => {
                 let mut s = self.state.lock().unwrap();
                 let stopped = s.jobs.remove(&id).is_some_and(|tx| tx.send(()).is_ok())
@@ -603,38 +770,32 @@ impl Bot {
                     ))
                 }
             }
-            "createpreset" | "presetdelete" | "presets" => self.state.lock().unwrap().update(|d| {
-                let p = d.presets.entry(id).or_default();
-                if cmd == "presets" {
-                    return Ok(format!(
-                        "Presets\n{}",
-                        p.iter()
-                            .map(|(k, v)| format!("{k} — {}", v.join(" ")))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    ));
-                }
-                ensure!(
-                    !first.is_empty()
-                        && first.len() <= 32
-                        && first.chars().all(|c| c.is_alphanumeric() || c == '_')
-                );
-                let name = first.to_lowercase();
-                let existing = p.keys().find(|k| k.to_lowercase() == name).cloned();
-                if cmd == "presetdelete" {
-                    p.remove(&existing.context("preset")?);
-                } else {
-                    audio::preset(&args[1..], "mp3")?;
-                    if let Some(old) = existing {
-                        p.remove(&old);
+            "presets" => {
+                let shared = first.eq_ignore_ascii_case("shared");
+                let pages = self.state.lock().unwrap().data.preset_pages(id, shared);
+                for page in pages {
+                    if dm || shared {
+                        m.channel_id.send_message(&c.http, reply(&page)).await?;
+                    } else {
+                        m.author.dm(&c.http, reply(&page)).await?;
                     }
-                    p.insert(
-                        name,
-                        args[1..].iter().map(|s| s.to_ascii_lowercase()).collect(),
-                    );
                 }
-                Ok("Saved.".into())
-            }),
+                Ok(if dm || shared {
+                    ""
+                } else {
+                    "Check your DMs for private presets. Use !presets shared for the server list."
+                }
+                .into())
+            }
+            "createpreset" | "presetdelete" => {
+                if dm && (args.contains(&"--share") || first.starts_with('@')) {
+                    return Ok("Use the server channel to manage shared presets.".into());
+                }
+                self.state
+                    .lock()
+                    .unwrap()
+                    .update(|d| d.edit_preset(id, self.owner, cmd == "presetdelete", &args))
+            }
             _ => {
                 let (tx, rx) = oneshot::channel();
                 {
@@ -690,16 +851,7 @@ impl Bot {
                         .lock()
                         .unwrap()
                         .data
-                        .presets
-                        .get(&m.author.id.get())
-                        .and_then(|p| {
-                            p.get(arg).or_else(|| {
-                                p.iter()
-                                    .find(|(k, _)| k.to_lowercase() == arg.to_lowercase())
-                                    .map(|(_, v)| v)
-                            })
-                        })
-                        .cloned()
+                        .find_preset(m.author.id.get(), arg)
                         .context("preset")?
                 }
             }
@@ -716,7 +868,14 @@ impl Bot {
             .map(|a| a.url.as_str())
             .chain(args.iter().copied())
             .collect();
-        ensure!(urls.len() == if cmd == "intro" { 2 } else { 1 });
+        ensure!(
+            urls.len()
+                == if matches!(cmd, "intro" | "soundtrack") {
+                    2
+                } else {
+                    1
+                }
+        );
         if cmd == "intro" || audio::EFFECTS.contains(&cmd) {
             ext = audio::source_format(urls[0]);
             if cmd == "compress" && !matches!(ext, "ogg" | "m4a") {
@@ -729,7 +888,12 @@ impl Bot {
         } else {
             None
         };
-        let out = if cmd == "preset" {
+        let out = if cmd == "soundtrack" {
+            let audio_path = audio::fetch(dir.path(), 1, urls[1], false).await?;
+            let out = dir.path().join("cinnamon.mp4");
+            audio::soundtrack(&src, &audio_path, &out).await?;
+            out
+        } else if cmd == "preset" {
             let stages = audio::preset(&steps, audio::source_format(urls[0]))?;
             audio::run_preset(dir.path(), &src, &stages).await?
         } else {

@@ -4,3 +4,4 @@
 .env
 *.tmp
 /keys-backup-*.json
+/data/logs/

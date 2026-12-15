@@ -422,3 +422,117 @@ async fn render_preset_in_order() -> Result<()> {
     assert!(text.contains("codec_name=flac") && text.contains("sample_rate=44100"));
     Ok(())
 }
+
+// Replace the soundtrack of a normal video with one explicitly labelled,
+// default AAC stream. Map no other attachments, data tracks or metadata.
+pub async fn soundtrack(video: &Path, audio: &Path, out: &Path) -> Result<()> {
+    ensure!(
+        out.extension().is_some_and(|e| e == "mp4"),
+        "Use an MP4 output"
+    );
+    let mut c = Command::new("ffmpeg");
+    c.args(["-nostdin", "-v", "error", "-n"]);
+    input(&mut c, video)?;
+    input(&mut c, audio)?;
+    run(c
+        .args([
+            "-map",
+            "0:V:0",
+            "-map",
+            "1:a:0",
+            "-map_metadata",
+            "-1",
+            "-map_chapters",
+            "-1",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "18",
+            "-pix_fmt",
+            "yuv420p",
+            "-vf",
+            "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-disposition:a:0",
+            "default",
+            "-metadata:s:a:0",
+            "handler_name=Soundtrack",
+            "-af",
+            "apad",
+            "-shortest",
+            "-movflags",
+            "+faststart",
+        ])
+        .arg(out))
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn soundtrack_is_visible_and_playable() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let v = tmp.path().join("input.mp4");
+    let a = tmp.path().join("audio.wav");
+    let out = tmp.path().join("result.mp4");
+    run(Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=160x90:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=d=1",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+        ])
+        .arg(&v))
+    .await?;
+    run(Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=0.4",
+        ])
+        .arg(&a))
+    .await?;
+    soundtrack(&v, &a, &out).await?;
+    let result = Command::new("ffprobe")
+        .args(["-v", "error", "-show_streams", "-of", "json"])
+        .arg(&out)
+        .output()
+        .await?;
+    let data: serde_json::Value = serde_json::from_slice(&result.stdout)?;
+    let streams = data["streams"].as_array().unwrap();
+    assert_eq!(streams.len(), 2);
+    assert_eq!(streams[0]["codec_name"], "h264");
+    assert_eq!(streams[1]["codec_name"], "aac");
+    assert_eq!(streams[1]["disposition"]["default"], 1);
+    assert_eq!(streams[1]["tags"]["handler_name"], "Soundtrack");
+    let decoded = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(&out)
+        .args([
+            "-map", "0:a:0", "-ar", "8000", "-ac", "1", "-f", "s16le", "-",
+        ])
+        .output()
+        .await?;
+    assert!(decoded.status.success());
+    assert!((15800..17000).contains(&decoded.stdout.len()));
+    assert!(decoded.stdout[..5000].iter().any(|b| *b != 0));
+    assert!(decoded.stdout[12000..].iter().all(|b| *b == 0));
+    Ok(())
+}

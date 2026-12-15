@@ -12,6 +12,8 @@ use tokio::sync::oneshot;
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct Data {
     #[serde(default)]
+    pub shared_presets: Map<String, crate::presets::SharedPreset>,
+    #[serde(default)]
     pub errors: Map<String, u64>,
     #[serde(default)]
     pub history: Vec<(i64, String)>,
@@ -141,6 +143,9 @@ impl State {
             }
         }
         Ok(Arc::new(Mutex::new(s)))
+    }
+    pub fn logger(&self) -> crate::logging::Logger {
+        crate::logging::Logger::new(self.file.parent().unwrap_or(Path::new(".")))
     }
     pub fn update<T>(&mut self, f: impl FnOnce(&mut Data) -> Result<T>) -> Result<T> {
         let mut next = self.data.clone();
