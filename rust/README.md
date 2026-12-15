@@ -14,7 +14,7 @@ cargo run -- render song.wav combined.wav intro opening.wav
 cargo run -- render song.wav surround.ogg channels 8
 cargo test --locked
 # Include localhost authentication test with port 8080 free
-cargo test --locked -- --include-ignored
+cargo test --locked -- --include-ignored --skip live_synthetic_roundtrip
 ```
 
 Use new output filenames. The renderer refuses to overwrite existing files. Both loud and loudv2 deliberately clip the signal. Lower playback volume before listening.
@@ -58,6 +58,23 @@ The importer reads applications.json, keys.json, stats.json, history.json and pr
 * For an oversized file, adding `--external` to an audio command allows public uploads to Litterbox, Tmpfiles or Tempfile in order of measured latency. Retries may leave multiple copies. Anyone with the link may access the file. Do not use this flag for private material. Without it, oversized files are rejected.
 * loudv2 preserves sample rate and duplicates mono into stereo. Its 85 Hz high pass, vocal band, RMS compression, saturation, gated loudness measurement and final 16-bit conversion run in Rust. Clips shorter than 400 ms skip loudness normalization. Input must exceed 9.6 kHz. The 128 MiB decoded float limit permits roughly three minutes of stereo at 44.1 kHz. The positive 12 LUFS target intentionally clips. Lower playback volume before listening.
 
+## Read-only verification
+
+Run `cargo run --locked -- check` to check provider homepages and Discord configuration. With all five required environment variables set, it checks bot identity, guild and owner membership, the target channel, permissions and role hierarchy through Discord's HTTP API. It prints missing variable names and does not send messages or change roles. The exit status reflects the Discord check. Inspect the separate provider results for HTTP and connection failures. A successful homepage response does not verify file delivery.
+
+### Optional public file test
+
+Only run this test if you approve publishing a short generated tone to all three services. The test generates an MP3 in an isolated temporary directory, uses randomized upload names and checks the downloaded bytes. It requires all three hosts to succeed. Links and server-side copies may persist according to each service's retention policy. This test never reads tracks from the project.
+
+```powershell
+$env:CINNAMON_LIVE_TONE = 'yes'
+try {
+    cargo test --locked --bin cinnamon providers::live_synthetic_roundtrip -- --ignored --nocapture
+} finally {
+    Remove-Item Env:CINNAMON_LIVE_TONE
+}
+```
+
 ## Administration
 
 The dashboard binds to loopback. Treat the bearer token as a private administrator credential. In standalone mode it reads and writes the same state as the bot. Never run two instances against one file.
@@ -69,4 +86,4 @@ The dashboard binds to loopback. Treat the bearer token as a private administrat
 
 ## Differences from upstream
 
-This is a partial port. Help, dashboard controls, logging, key distribution and preset handling differ. Python execution, shell access, arbitrary file operations, Python cog reloading, channel purge, the targeted joke command, hidden file embedding, logger bypass, bait generation and ID obfuscation are omitted. Tests use synthetic audio, mock provider responses and local HTTP. They do not exercise live Discord roles, downloads or uploads.
+This is a partial port. Help, dashboard controls, logging, key distribution and preset handling differ. Python execution, shell access, arbitrary file operations, Python cog reloading, channel purge, the targeted joke command, hidden file embedding, logger bypass, bait generation and ID obfuscation are omitted. The local suite uses synthetic audio, mock provider responses and loopback HTTP. The optional public file test is separate. Actual Discord delivery and role changes require live verification.

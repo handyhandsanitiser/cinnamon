@@ -1,6 +1,7 @@
 mod admin;
 mod audio;
 mod bot;
+mod check;
 mod coefficients;
 mod dsp;
 mod migrate;
@@ -22,6 +23,9 @@ fn id(name: &str) -> Result<u64> {
 async fn main() -> Result<()> {
     println!("Cinnamon by 1012020 · https://github.com/1012020/cinnamon");
     let args: Vec<_> = env::args().skip(1).collect();
+    if args.first().is_some_and(|s| s == "check") {
+        return check::check().await;
+    }
     if args.first().is_some_and(|s| s == "import") {
         ensure!(args.len() == 2, "import DATA_DIRECTORY");
         return migrate::import(Path::new(&args[1]), Path::new("./state.json"));
